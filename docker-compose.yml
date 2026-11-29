@@ -16,11 +16,27 @@ services:
     environment:
       # Fails fast if unset, rather than booting with an empty HMAC root.
       THUMP_SECRET: ${THUMP_SECRET:?set THUMP_SECRET, e.g. $(openssl rand -hex 32)}
-      # THUMP_ADMIN_TOKEN: ${THUMP_ADMIN_TOKEN}   # uncomment to enable /checks and /metrics
+      # To enable the admin API, uncomment this and server.admin_token in deploy/config.yaml.
+      # THUMP_ADMIN_TOKEN: ${THUMP_ADMIN_TOKEN}
     volumes:
       - ./deploy/config.yaml:/etc/thump/config.yaml:ro
     ports:
       - "8080:8080"
+
+  dashboard:
+    profiles: [dashboard]
+    image: ghcr.io/dragonfoxsl/thump:latest
+    environment:
+      DASHBOARD_USERNAME: ${DASHBOARD_USERNAME:-}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+      THUMP_ADMIN_TOKEN: ${THUMP_ADMIN_TOKEN:-}
+    command: ["uvicorn", "app:app", "--app-dir", "/dashboard", "--host", "0.0.0.0", "--port", "8082", "--no-access-log"]
+    healthcheck:
+      disable: true
+    volumes:
+      - ./deploy/dashboard:/dashboard:ro
+    ports:
+      - "127.0.0.1:8082:8082"
 
   redis:
     image: redis:7-alpine

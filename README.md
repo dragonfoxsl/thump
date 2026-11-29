@@ -216,6 +216,28 @@ Prefer `schedule` for anything driven by cron. `interval: 24h` measures 24 hours
 
 ### Dashboards and alerts
 
+For a local, read-only UI, uncomment `server.admin_token` in `deploy/config.yaml`
+and `THUMP_ADMIN_TOKEN` in `docker-compose.yml`, then set `THUMP_ADMIN_TOKEN`
+in your environment or private `.env` (at least 16 characters, randomly generated).
+Run `docker compose --profile dashboard up -d` and open
+<http://127.0.0.1:8082>. The dashboard is off by default and only published on loopback.
+
+For a separate login, add `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD` to the
+same private `.env` file (use a username without a colon and a unique password
+of at least 16 characters; `openssl rand -hex 24` generates one). Keep
+`THUMP_ADMIN_TOKEN` set: in password mode only the dashboard server uses it,
+and the dashboard does not accept bearer-token sign-in. Recreate just the UI:
+
+```sh
+docker compose --profile dashboard up -d --no-deps dashboard
+```
+
+Leave both login variables unset to sign in with the Thump admin token instead.
+Sign-out and page reload clear the page's working credentials. Only the theme
+preference is stored by the dashboard. Keep this instance on loopback; do not
+expose its HTTP sign-in over the network.
+Stop just the UI with `docker compose --profile dashboard stop dashboard`.
+
 `/metrics` exposes `thump_check_up`, `thump_check_consecutive_failures`, `thump_check_last_seen_seconds`, `thump_unknown_ping_total`, and `thump_build_info`. Ready-made [`deploy/grafana-dashboard.json`](deploy/grafana-dashboard.json) and [`deploy/prometheus-alerts.yml`](deploy/prometheus-alerts.yml) import straight in — the alert rules include one for thump itself being unscrapeable (the monitor of your monitors).
 
 ## Operational notes
