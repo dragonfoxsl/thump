@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Thump · Monitor overview</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="/" class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M2 17h8l4-8 5 15 4-7h7"/></svg>thump<span>.</span></a>
+      <div class="actions">
+        <label class="theme">Theme <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+        <button id="logout" type="button" hidden>Sign out</button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <div class="intro">
+      <p class="kicker">WORKSPACE / OVERVIEW</p>
+      <h1>Monitor health</h1>
+      <p>Track scheduled jobs, services, and recent check activity.</p>
+      <svg class="wave" viewBox="0 0 420 150" aria-hidden="true"><path d="M0 100h110l24-28 24 28h26l30-79 36 112 25-55 22 22h123"/></svg>
+    </div>
+    <section id="access" class="card access" aria-labelledby="signin-title">
+      <p class="kicker">PRIVATE WORKSPACE</p>
+      <h2 id="signin-title">Sign in to Thump</h2>
+      <form id="login" hidden>
+        <div id="account" hidden>
+          <label for="username">Username</label><input id="username" autocomplete="username" maxlength="256">
+          <label for="password">Password</label><input id="password" type="password" autocomplete="current-password" maxlength="1024">
+        </div>
+        <div id="token-field" hidden>
+          <label for="token">Thump admin token</label><input id="token" type="password" autocomplete="off" maxlength="4089" spellcheck="false">
+          <details><summary>Set up username and password instead</summary><p>Set <code>DASHBOARD_USERNAME</code> and <code>DASHBOARD_PASSWORD</code> in your Compose <code>.env</code>, then recreate the dashboard. See the README for steps.</p></details>
+        </div>
+        <button class="primary" id="signin">Sign in</button>
+      </form>
+      <button id="retry" type="button" hidden>Retry</button>
+      <noscript>Enable JavaScript to sign in.</noscript>
+    </section>
+    <p id="message" role="status"></p>
+    <section id="dashboard" hidden aria-label="Live checks">
+      <div class="summary">
+        <article class="card coverage"><span>Checks currently up</span><strong id="ratio">—</strong><progress id="health" aria-label="Share of checks currently up" value="0" max="100"></progress><small id="coverage-note"></small></article>
+        <article class="card"><span>Total monitors</span><strong id="total">—</strong><small>Configured checks</small></article>
+        <article class="card"><span>Operational</span><strong id="up" class="up">—</strong><small>Passing checks</small></article>
+        <article class="card"><span>Needs attention</span><strong id="down" class="down">—</strong><small>Failing checks</small></article>
+      </div>
+      <div class="workspace">
+        <section class="card"><div class="heading"><div><p class="kicker">SERVICES &amp; JOBS</p><h2>Checks</h2></div><button id="refresh" type="button">Refresh</button></div><ul id="checks"></ul></section>
+        <section class="card" aria-labelledby="history-title"><p class="kicker">EVENT HISTORY</p><h2 id="history-title">Select a check</h2><p id="history-note">Recent observations will appear here.</p><ol id="events"></ol></section>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

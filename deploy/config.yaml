@@ -7,8 +7,7 @@ store:
 server:
   listen: ":8080"
   secret: ${THUMP_SECRET}
-  # admin_token: read it from the THUMP_ADMIN_TOKEN env var (see README) to
-  # enable /checks and /metrics; omit to keep them disabled
+  # admin_token: ${THUMP_ADMIN_TOKEN}  # uncomment to enable /checks and /metrics
   timezone: UTC                          # display only; also the frame for cron schedules
 
 defaults:
