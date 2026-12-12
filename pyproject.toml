@@ -41,10 +41,17 @@ packages = ["src/thump"]
 # package, so a missing or stale editable install fails loudly instead of
 # being silently masked. Run `uv sync --extra dev` first.
 asyncio_mode = "auto"
+# Explicit so pytest-asyncio does not warn (and, with "error" below, fail).
+asyncio_default_fixture_loop_scope = "function"
 # Same fail-loud stance for warnings: a new deprecation is a failure to
 # triage now, not a line in the summary to scroll past. Add a targeted
 # `ignore::...` entry here when a warning is understood and deliberately kept.
-filterwarnings = ["error"]
+filterwarnings = [
+    "error",
+    # anyio's pytest plugin still imports _pytest.python.CallSpec2, renamed in
+    # pytest 9.2. Drop this once anyio ships the rename.
+    "ignore:_pytest.python.CallSpec2 has been renamed:pytest.PytestRemovedIn10Warning",
+]
 # Coverage is enforced, not just reported: the suite fails if it drops below
 # the floor, so the tests can't silently stop covering a new module. A subset
 # run (e.g. `pytest tests/store/`) will trip the floor — add `--no-cov` for

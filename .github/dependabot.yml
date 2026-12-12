@@ -23,3 +23,10 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    # The build (uv) and runtime (python) stages must move to a new Python
+    # minor together, by hand. Dependabot bumps them one at a time.
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "ghcr.io/astral-sh/uv"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]

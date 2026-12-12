@@ -36,7 +36,9 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked,id=uv-$TARGETARCH \
     uv sync --locked --no-editable --no-dev
 
 
-FROM python:3.15-slim-bookworm
+# Must be the same Python minor as the build stage: the venv copied below is
+# tied to it, and a mismatch means `import thump` fails at runtime.
+FROM python:3.14-slim-bookworm
 
 # Copy the resolved venv rather than installing again: it is already resolved,
 # byte-compiled, and correct for this architecture.
