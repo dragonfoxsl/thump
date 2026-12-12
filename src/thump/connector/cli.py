@@ -1,0 +1,216 @@
+"""`thump connector`: thump's own Scheduler, reporting to Thump Cloud.
+
+    python -m thump.connector enroll --cloud URL --token TOKEN --identity FILE
+    python -m thump.connector run    --cloud URL --identity FILE [--allow HOST_OR_CIDR ...]
+    python -m thump.connector up     --cloud URL --identity FILE --token TOKEN
+
+`enroll` creates a key pair on this host and registers only the public key.
+`run` pulls the check list, probes, and sends signed results. `up` enrolls if
+the identity file does not exist yet, then runs.
+
+`--allow` (repeatable, or THUMP_CONNECTOR_ALLOW, comma-separated) limits which
+hosts this connector will ever probe, whatever Cloud asks for: a hostname, an
+IP, or a CIDR. Without it, every check Cloud sends is probed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import ipaddress
+import logging
+import os
+from collections.abc import Sequence
+from datetime import timedelta
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _pkg_version
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from thump.config import Config, ServerConfig, StoreConfig
+from thump.connector.link import CloudLink, Identity, Rejected, Revoked, enroll
+from thump.connector.upstream import UpstreamStore
+from thump.models import Check, CheckType
+from thump.scheduler import Scheduler
+
+log = logging.getLogger("thump.connector")
+
+try:
+    VERSION = _pkg_version("thump")
+except PackageNotFoundError:  # pragma: no cover - only when running uninstalled
+    VERSION = "unknown"
+
+
+class Allowlist:
+    """Hosts this connector may probe. Empty means everything."""
+
+    def __init__(self, entries: Sequence[str]) -> None:
+        self.hosts: set[str] = set()
+        self.networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+        for raw in entries:
+            entry = raw.strip().lower()
+            if not entry:
+                continue
+            try:
+                self.networks.append(ipaddress.ip_network(entry, strict=False))
+            except ValueError:
+                self.hosts.add(entry)
+
+    def __bool__(self) -> bool:
+        return bool(self.hosts or self.networks)
+
+    def permits(self, url: str) -> bool:
+        if not self:
+            return True
+        host = (urlsplit(url).hostname or "").lower()
+        if host in self.hosts:
+            return True
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        return any(ip in net for net in self.networks)
+
+
+def to_config(definitions: list[dict[str, Any]], allow: Allowlist | None = None) -> Config:
+    """Turn Cloud's check definitions into the Config thump's Scheduler runs.
+
+    The check *name* is Cloud's check id, so observations come back keyed by
+    it. Checks outside the allowlist are refused here, on this host.
+    """
+    checks = []
+    for d in definitions:
+        url = str(d["url"])
+        if allow is not None and not allow.permits(url):
+            log.error("refusing check %s: %s is not in the allowlist", d["id"], urlsplit(url).hostname)
+            continue
+        if not url.startswith(("http://", "https://")):
+            log.error("refusing check %s: only http(s) URLs are probed", d["id"])
+            continue
+        checks.append(
+            Check(
+                name=str(d["id"]),
+                type=CheckType.PROBE,
+                interval=timedelta(seconds=max(1, int(d["interval_seconds"]))),
+                grace=timedelta(0),
+                timeout=timedelta(seconds=max(1, int(d["timeout_seconds"]))),
+                history=1,
+                failure_threshold=int(d["failure_threshold"]),
+                token="",
+                url=url,
+                expect_status=int(d["expect_status"]),
+            )
+        )
+    return Config(
+        store=StoreConfig(driver="upstream", dsn=""),
+        server=ServerConfig(listen="", secret="", admin_token=None, timezone=ZoneInfo("UTC")),
+        checks=tuple(checks),
+    )
+
+
+async def run(
+    link: CloudLink,
+    store: UpstreamStore,
+    probe_client: httpx.AsyncClient,
+    *,
+    allow: Allowlist | None = None,
+    config_interval: float = 30.0,
+    flush_interval: float = 5.0,
+) -> None:
+    """Pull config, run the scheduler, and restart only the scheduler when the
+    config changes. Returns when Cloud revokes the connector."""
+    scheduler_task: asyncio.Task[None] | None = None
+    flusher = asyncio.create_task(store.run_flusher(interval=flush_interval))
+    try:
+        while not store.revoked:
+            try:
+                changed, definitions = await link.pull_config()
+            except httpx.HTTPError as e:
+                log.warning("config pull failed, keeping current checks: %s", e)
+                changed = False
+            if changed:
+                if scheduler_task is not None:
+                    scheduler_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await scheduler_task
+                config = to_config(definitions, allow)
+                log.info("applying config with %d checks", len(config.checks))
+                scheduler_task = asyncio.create_task(Scheduler(config, store, probe_client).run())
+            await asyncio.sleep(config_interval)
+    except Revoked:
+        log.error("connector revoked; exiting")
+    finally:
+        for task in (scheduler_task, flusher):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Revoked):
+                    await task
+
+
+async def _enroll_with_retry(cloud: httpx.AsyncClient, token: str, attempts: int = 30) -> Identity:
+    # Cloud may still be starting; a refused token is final.
+    for attempt in range(attempts):
+        try:
+            return await enroll(cloud, token, version=VERSION)
+        except httpx.TransportError as e:
+            log.info("Cloud not reachable yet (%s), retrying", e)
+            await asyncio.sleep(min(2**attempt, 5))
+    raise SystemExit("Cloud never became reachable")
+
+
+def probe_client() -> httpx.AsyncClient:
+    # Same settings as the self-hosted server: never follow redirects, so a
+    # 302 to a login page cannot report a dead service as up.
+    return httpx.AsyncClient(
+        follow_redirects=False,
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+        timeout=httpx.Timeout(10.0),
+    )
+
+
+async def amain(argv: Sequence[str] | None = None) -> None:
+    p = argparse.ArgumentParser(prog="thump connector")
+    p.add_argument("command", choices=["enroll", "run", "up"])
+    p.add_argument("--cloud", default=os.environ.get("THUMP_CLOUD_URL"), help="Thump Cloud URL")
+    p.add_argument("--identity", type=Path, default=Path(os.environ.get("THUMP_IDENTITY", "identity.json")))
+    p.add_argument("--token", default=os.environ.get("THUMP_BOOTSTRAP_TOKEN"))
+    p.add_argument("--allow", action="append", default=[], help="host, IP or CIDR this connector may probe")
+    args = p.parse_args(argv)
+    if not args.cloud:
+        p.error("--cloud or THUMP_CLOUD_URL is required")
+    allow = Allowlist([*args.allow, *os.environ.get("THUMP_CONNECTOR_ALLOW", "").split(",")])
+
+    async with httpx.AsyncClient(base_url=args.cloud, timeout=10) as cloud, probe_client() as probes:
+        while True:
+            if args.command == "enroll" or not args.identity.exists():
+                if args.command == "run":
+                    p.error(f"no identity at {args.identity}; enroll first")
+                if not args.token:
+                    p.error("enrolling needs --token or THUMP_BOOTSTRAP_TOKEN")
+                identity = await _enroll_with_retry(cloud, args.token)
+                identity.save(args.identity)
+                log.info("enrolled as %s; identity saved to %s", identity.connector_id, args.identity)
+                if args.command == "enroll":
+                    return
+            link = CloudLink(cloud, Identity.load(args.identity))
+            try:
+                await run(link, UpstreamStore(link), probes, allow=allow)
+                return  # revoked
+            except Rejected as e:
+                if args.command != "up":
+                    raise
+                # Only useful with a reusable demo token; real tokens are single use.
+                log.warning("Cloud no longer accepts this identity (%s); enrolling again", e)
+                args.identity.unlink()
+
+
+def main() -> None:  # pragma: no cover - thin process entry point
+    logging.basicConfig(
+        level=os.environ.get("THUMP_LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s %(message)s"
+    )
+    asyncio.run(amain())
