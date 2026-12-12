@@ -1,0 +1,108 @@
+# thump connector
+
+`thump connector` runs thump's own scheduler inside a private network and sends its probe results to **Thump Cloud** (hosted, in beta) over outbound HTTPS. It opens no port, accepts no commands, and only ever runs HTTP GET probes of the URLs its checks name. Self-hosted thump does not need it.
+
+## Run it
+
+```sh
+# once: creates a key pair here and registers only the public key
+docker run --rm -v thump-connector:/var/lib/thump ghcr.io/dragonfoxsl/thump \
+  python -m thump.connector enroll --cloud https://<cloud> --token <bootstrap token> --identity /var/lib/thump/identity.json
+
+# then, for good
+docker run -d --restart unless-stopped --no-healthcheck -v thump-connector:/var/lib/thump ghcr.io/dragonfoxsl/thump \
+  python -m thump.connector run --cloud https://<cloud> --identity /var/lib/thump/identity.json --allow 10.0.0.0/8
+```
+
+`--no-healthcheck` because the image's health check targets the server's port, which a connector does not open.
+
+`--allow` (repeatable, or `THUMP_CONNECTOR_ALLOW=10.0.0.0/8,payments.internal`) limits what this connector will ever probe, whatever Cloud asks for. Use it: it means even a compromised Cloud account cannot point your connector at other internal hosts. Other settings: `THUMP_CLOUD_URL`, `THUMP_IDENTITY`, `THUMP_BOOTSTRAP_TOKEN`, `THUMP_LOG_LEVEL`.
+
+Revoking the connector in Cloud stops it on its next request.
+
+## Protocol (v1)
+
+This is the whole contract with Cloud, so you can audit or reimplement it. Code: `src/thump/connector/`.
+
+All traffic is HTTPS on 443, initiated by the connector. JSON bodies, UTF-8.
+
+### Enrollment
+
+`POST /v1/connector/enroll` (no signature)
+
+```json
+{"token": "<bootstrap token>", "public_key": "<base64url raw Ed25519 public key, 32 bytes>", "version": "0.2.0"}
+```
+
+- `201 {"connector_id": "con_…", "org_id": "org_…"}`
+- `400` malformed body or key. `401` token unknown, used or expired (indistinguishable on purpose).
+
+The key pair is generated on the connector host. Only the public key is sent.
+
+### Signing every other request
+
+Headers:
+
+| Header | Value |
+|---|---|
+| `X-Thump-Connector` | connector id |
+| `X-Thump-Timestamp` | unix seconds, integer |
+| `X-Thump-Seq` | integer; `0` on reads, strictly increasing on writes |
+| `X-Thump-Signature` | base64url (no padding) Ed25519 signature of the canonical string |
+
+Canonical string, lines joined with `\n`, no trailing newline:
+
+```
+THUMP-CONNECTOR-V1
+<METHOD uppercase>
+<path, e.g. /v1/connector/observations>
+<connector id>
+<seq>
+<timestamp>
+<lowercase hex SHA-256 of the raw body; of the empty string for GET>
+```
+
+Server checks, in order: headers present and numeric; timestamp within ±300 s (`401 "clock skew"`); connector exists and signature verifies (`401 "unauthorized"`); connector not revoked (`401 "revoked"`, only after the signature verifies); for writes, `seq` greater than the last accepted (`409 {"detail": {"error": "stale sequence", "last_seq": N}}`).
+
+### Sequence numbers
+
+- Start from the clock in microseconds, so the counter keeps rising across restarts without being stored.
+- Allocate a sequence when a batch is *frozen*, and resend the same batch with the same sequence after any network error or 5xx.
+- On `409` where `last_seq == seq`: an earlier attempt landed and only the response was lost; treat the batch as delivered.
+- On `409` where `last_seq > seq`: the counter fell behind (clock stepped back). Set the counter past `last_seq`, re-sign and resend once.
+- Only one write in flight at a time.
+
+### Config pull
+
+`GET /v1/connector/config` (signed, seq `0`), with `If-None-Match` from the previous response.
+
+- `304` unchanged.
+- `200` with `ETag` and:
+
+```json
+{"checks": [{"id": "chk_…", "url": "http://10.0.0.5/health", "interval_seconds": 30,
+             "timeout_seconds": 5, "expect_status": 200, "failure_threshold": 2}]}
+```
+
+That is everything Cloud can ever tell a connector. A new config replaces the running schedule without restarting the process.
+
+### Observations
+
+`POST /v1/connector/observations` (signed, write). At most 256 KiB and 1,000 items.
+
+```json
+{"observations": [{"check_id": "chk_…", "ok": false, "at": "2026-12-12T09:00:05+00:00", "detail": "HTTP 503"}]}
+```
+
+- `200 {"seq": N, "accepted": a, "dropped": d}`. Items for checks not assigned to this connector, unknown ids, malformed items, and items stamped more than 300 s in the future are dropped. Dropped items are not retried.
+- `400` the batch itself is malformed. The sequence is spent; do not resend.
+- `detail` is truncated to 512 characters.
+- Send in the order observed. Cloud applies state only from an observation at least as new as the last one applied (same rule as thump's SQLite and Redis stores), so late delivery never flips a check backwards; it is still recorded as an event.
+
+### Buffering
+
+The client keeps a bounded in-memory buffer (default 10,000). When full, it drops the oldest observation that is not in flight and counts it. Batches of up to 500 are flushed every 5 s or on new data, with exponential backoff to 60 s while Cloud is unreachable. Disk spill is a later option.
+
+### Not in v1
+
+Key rotation (`POST /v1/connector/rotate`, signed by the old key, registering a new public key) and a connector heartbeat with version reporting. Mutual TLS is not used: request signatures give the same identity guarantee and survive TLS-terminating proxies on customer networks.

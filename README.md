@@ -251,6 +251,10 @@ Stop just the UI with `docker compose --profile dashboard stop dashboard`.
 - **A ping up to 60s early still counts.** If the cron host's clock runs slightly ahead, a `0 2 * * *` job can check in at 01:59:30 — before its own occurrence. That ping covers it. The tolerance is fixed and not configurable: clock skew is an environmental defect with a fixed remedy (NTP), not a per-check policy.
 - **DST is handled by the schedule, not by you.** Occurrences are computed in `server.timezone`, so a 25-hour day has 25 hourly occurrences and a spring-forward day moves a missing `0 2 * * *` to 03:00 — matching cron itself. No grace padding is needed for either transition.
 
+## Thump Cloud connector
+
+If you would rather not run thump's public side yourself, `thump connector` runs only the probing half inside your network and reports outbound to Thump Cloud (hosted, in beta). It is the same scheduler and evaluator, MIT-licensed like the rest. See [`docs/connector.md`](docs/connector.md).
+
 ## How it works
 
 State is written by two paths and read by a third. Nothing runs a background sweep to decide health:

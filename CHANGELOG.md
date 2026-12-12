@@ -6,6 +6,14 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`thump connector`** (`python -m thump.connector`): runs thump's scheduler
+  inside a private network and sends signed probe results to Thump Cloud over
+  outbound HTTPS. Ed25519 keys generated on the host, replay protection,
+  bounded buffering through outages, and a local `--allow` host/CIDR
+  allowlist. See `docs/connector.md`. Adds `cryptography` as a dependency.
+
 ## [0.1.0] - 2026-07-23
 
 ### Added
