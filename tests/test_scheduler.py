@@ -112,7 +112,34 @@ async def test_probe_records_an_event(store):
 
     events = await store.get_events("internal-payments-api", 10)
     assert events[0].kind == "probe_fail"
-    assert "500" in events[0].detail
+    assert events[0].detail == "HTTP 500, expected 200"
+
+
+async def test_an_invalid_url_is_a_failure_with_a_reason(store):
+    cfg = parse_config(YAML, ENV)
+    sched = Scheduler(cfg, store, client_raising(httpx.InvalidURL("bad port")), clock=lambda: T0)
+    assert await sched.probe_once(cfg.by_name["internal-payments-api"]) is False
+    events = await store.get_events("internal-payments-api", 10)
+    assert events[0].detail == "Invalid URL: bad port"
+
+
+async def test_logs_when_a_probe_starts_failing_changes_reason_or_recovers(store, caplog):
+    cfg = parse_config(YAML, ENV)
+    check = replace(
+        cfg.by_name["internal-payments-api"], url="http://user:hunter2@payments.internal:8080/healthz?key=s3cret"
+    )
+    statuses = [200, 500, 500, 503, 200, 200]
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _req: httpx.Response(statuses.pop(0))))
+    sched = Scheduler(cfg, store, client, clock=lambda: T0)
+    with caplog.at_level("INFO", logger="thump.scheduler"):
+        for _ in range(6):
+            await sched.probe_once(check)
+    where = "probe internal-payments-api (payments.internal:8080)"
+    assert [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "thump.scheduler"] == [
+        ("WARNING", f"{where} failed: HTTP 500, expected 200"),
+        ("WARNING", f"{where} failed: HTTP 503, expected 200"),
+        ("INFO", f"{where} recovered: HTTP 200"),
+    ]
 
 
 async def test_probe_does_not_read_response_body(store):
