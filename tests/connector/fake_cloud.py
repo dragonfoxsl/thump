@@ -26,6 +26,7 @@ class FakeCloud:
     lose_next_response: bool = False
     fail_next_with: int | None = None
     forget_connectors: bool = False
+    probes: str = ""  # what the last config pull announced
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self._handle)
@@ -79,6 +80,7 @@ class FakeCloud:
             return httpx.Response(401, json={"detail": "revoked"})
 
         if request.url.path == "/v1/connector/config":
+            self.probes = h.get(protocol.H_PROBES, "")
             etag = '"' + hashlib.sha256(json.dumps(self.checks).encode()).hexdigest()[:8] + '"'
             if h.get("if-none-match") == etag:
                 return httpx.Response(304)

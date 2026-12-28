@@ -1,4 +1,4 @@
-"""Say in plain words why a probe got no HTTP response.
+"""Say in plain words why a probe got no response.
 
 httpx reports a refused connection as "All connection attempts failed" and a
 read timeout with no message at all. The cause is further down the exception
@@ -38,6 +38,20 @@ def _causes(exc: BaseException) -> Iterator[BaseException]:
             todo.append(cause)
 
 
+def connection_reason(exc: BaseException) -> str | None:
+    """Why a connection failed, if anything in `exc` says so."""
+    for e in _causes(exc):
+        if isinstance(e, ssl.SSLCertVerificationError):
+            return f"TLS certificate rejected: {e.verify_message}"
+        if isinstance(e, ssl.SSLError):
+            return f"TLS handshake failed: {e.reason or e}"
+        if isinstance(e, socket.gaierror):
+            return f"DNS lookup failed: {e.strerror}"
+        if isinstance(e, OSError) and e.errno in _ERRNO:
+            return _ERRNO[e.errno]
+    return None
+
+
 def failure_reason(exc: httpx.HTTPError | httpx.InvalidURL, timeout: float) -> str:
     if isinstance(exc, httpx.ConnectTimeout):
         return f"Timed out connecting after {timeout:g}s"
@@ -48,15 +62,8 @@ def failure_reason(exc: httpx.HTTPError | httpx.InvalidURL, timeout: float) -> s
     if isinstance(exc, httpx.InvalidURL):
         return f"Invalid URL: {exc}"
 
-    for e in _causes(exc):
-        if isinstance(e, ssl.SSLCertVerificationError):
-            return f"TLS certificate rejected: {e.verify_message}"
-        if isinstance(e, ssl.SSLError):
-            return f"TLS handshake failed: {e.reason or e}"
-        if isinstance(e, socket.gaierror):
-            return f"DNS lookup failed: {e.strerror}"
-        if isinstance(e, OSError) and e.errno in _ERRNO:
-            return _ERRNO[e.errno]
+    if (reason := connection_reason(exc)) is not None:
+        return reason
 
     message = str(exc)
     if message.startswith("Server disconnected"):

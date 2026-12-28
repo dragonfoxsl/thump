@@ -19,6 +19,7 @@ import httpx
 
 from thump.config import Config
 from thump.models import Check, CheckType, Event
+from thump.probes import HTTP_SCHEMES, probe
 from thump.reasons import failure_reason
 from thump.store.base import Store, StoreUnavailable
 
@@ -75,9 +76,12 @@ class Scheduler:
         # change instead of one per probe.
         self._failing: dict[str, str] = {}
 
-    async def probe_once(self, check: Check) -> bool:
+    async def observe(self, check: Check) -> tuple[bool, str]:
+        """Probe once. Returns the result and, in words, what was found."""
         assert check.url is not None  # guaranteed by config validation
         timeout = check.timeout.total_seconds()
+        if check.url.partition("://")[0].lower() not in HTTP_SCHEMES:
+            return await probe(check.url, timeout)
         try:
             async with self._client.stream("GET", check.url, timeout=timeout) as response:
                 ok = response.status_code == check.expect_status
@@ -85,8 +89,11 @@ class Scheduler:
                 if not ok:
                     detail += f", expected {check.expect_status}"
         except (httpx.HTTPError, httpx.InvalidURL) as e:
-            ok = False
-            detail = failure_reason(e, timeout)
+            return False, failure_reason(e, timeout)
+        return ok, detail
+
+    async def probe_once(self, check: Check) -> bool:
+        ok, detail = await self.observe(check)
         self._log_change(check, ok, detail)
 
         # Timestamp completion, not request start. Slow observations should not

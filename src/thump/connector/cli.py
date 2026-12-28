@@ -10,7 +10,8 @@ the identity file does not exist yet, then runs.
 
 `--allow` (repeatable, or THUMP_CONNECTOR_ALLOW, comma-separated) limits which
 hosts this connector will ever probe, whatever Cloud asks for: a hostname, an
-IP, or a CIDR. Without it, every check Cloud sends is probed.
+IP, or a CIDR. Without it, every check Cloud sends is probed. A check outside it
+is reported as failed, so it cannot look healthy or wait for a result forever.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from thump.config import Config, ServerConfig, StoreConfig
 from thump.connector.link import CloudLink, Identity, Rejected, Revoked, enroll
 from thump.connector.upstream import UpstreamStore
 from thump.models import Check, CheckType
+from thump.probes import SCHEMES, url_error
 from thump.scheduler import Scheduler
 
 log = logging.getLogger("thump.connector")
@@ -77,21 +79,34 @@ class Allowlist:
         return any(ip in net for net in self.networks)
 
 
-def to_config(definitions: list[dict[str, Any]], allow: Allowlist | None = None) -> Config:
+class ConnectorScheduler(Scheduler):
+    """Decides on this host what may be probed. A refused check is reported as
+    failed with the reason: staying silent would leave it "waiting" in Cloud,
+    which answers 200."""
+
+    def __init__(self, config: Config, store: UpstreamStore, client: httpx.AsyncClient, allow: Allowlist) -> None:
+        super().__init__(config, store, client)
+        self._allow = allow
+
+    async def observe(self, check: Check) -> tuple[bool, str]:
+        url = check.url or ""
+        scheme = url.partition("://")[0].lower()
+        if "://" in url and scheme not in SCHEMES:
+            return False, f"Not probed: this connector does not support {scheme[:20]}:// checks. Upgrade it"
+        if (problem := url_error(url)) is not None:
+            return False, f"Not probed: {problem}"
+        if not self._allow.permits(url):
+            return False, "Not probed: the host is not in this connector's --allow list"
+        return await super().observe(check)
+
+
+def to_config(definitions: list[dict[str, Any]]) -> Config:
     """Turn Cloud's check definitions into the Config thump's Scheduler runs.
 
-    The check *name* is Cloud's check id, so observations come back keyed by
-    it. Checks outside the allowlist are refused here, on this host.
+    The check *name* is Cloud's check id, so observations come back keyed by it.
     """
     checks = []
     for d in definitions:
-        url = str(d["url"])
-        if allow is not None and not allow.permits(url):
-            log.error("refusing check %s: %s is not in the allowlist", d["id"], urlsplit(url).hostname)
-            continue
-        if not url.startswith(("http://", "https://")):
-            log.error("refusing check %s: only http(s) URLs are probed", d["id"])
-            continue
         checks.append(
             Check(
                 name=str(d["id"]),
@@ -102,7 +117,7 @@ def to_config(definitions: list[dict[str, Any]], allow: Allowlist | None = None)
                 history=1,
                 failure_threshold=int(d["failure_threshold"]),
                 token="",
-                url=url,
+                url=str(d["url"]),
                 expect_status=int(d["expect_status"]),
             )
         )
@@ -138,9 +153,11 @@ async def run(
                     scheduler_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await scheduler_task
-                config = to_config(definitions, allow)
+                config = to_config(definitions)
                 log.info("applying config with %d checks", len(config.checks))
-                scheduler_task = asyncio.create_task(Scheduler(config, store, probe_client).run())
+                scheduler_task = asyncio.create_task(
+                    ConnectorScheduler(config, store, probe_client, allow or Allowlist([])).run()
+                )
             await asyncio.sleep(config_interval)
     except Revoked:
         log.error("connector revoked; exiting")

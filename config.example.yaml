@@ -37,3 +37,10 @@ checks:
     url: http://payments.internal:8080/healthz
     interval: 60s
     expect_status: 200
+
+  # Also: tcp://host:port, dns://name, postgres://host, redis://host.
+  # None of them logs in, so no credentials go here.
+  - name: internal-certificate
+    type: probe
+    url: tls://payments.internal?days=14   # fails 14 days before it expires
+    interval: 1h
