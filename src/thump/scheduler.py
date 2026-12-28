@@ -19,6 +19,7 @@ import httpx
 
 from thump.config import Config
 from thump.models import Check, CheckType, Event
+from thump.reasons import failure_reason
 from thump.store.base import Store, StoreUnavailable
 
 log = logging.getLogger("thump.scheduler")
@@ -31,6 +32,11 @@ Jitter = Callable[[], float]
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _target(url: str) -> str:
+    """host:port only: the rest of a URL can hold credentials."""
+    return url.partition("://")[2].partition("/")[0].partition("?")[0].rpartition("@")[2]
 
 
 class Scheduler:
@@ -65,18 +71,23 @@ class Scheduler:
         self._is_leader = False
         self._lease_deadline = 0.0
         self._lease_ready = asyncio.Event()
+        # Why each failing probe last failed, so the log gets one line per
+        # change instead of one per probe.
+        self._failing: dict[str, str] = {}
 
     async def probe_once(self, check: Check) -> bool:
         assert check.url is not None  # guaranteed by config validation
+        timeout = check.timeout.total_seconds()
         try:
-            async with self._client.stream(
-                "GET", check.url, timeout=check.timeout.total_seconds()
-            ) as response:
+            async with self._client.stream("GET", check.url, timeout=timeout) as response:
                 ok = response.status_code == check.expect_status
                 detail = f"HTTP {response.status_code}"
-        except httpx.HTTPError as e:
+                if not ok:
+                    detail += f", expected {check.expect_status}"
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
             ok = False
-            detail = f"{type(e).__name__}: {e}"
+            detail = failure_reason(e, timeout)
+        self._log_change(check, ok, detail)
 
         # Timestamp completion, not request start. Slow observations should not
         # look older than work that completed while they were in flight.
@@ -89,6 +100,16 @@ class Scheduler:
         else:
             await self._store.record_failure(check.name, now, event, check.history)
         return ok
+
+    def _log_change(self, check: Check, ok: bool, detail: str) -> None:
+        assert check.url is not None
+        before = self._failing.get(check.name)
+        if ok and before is not None:
+            del self._failing[check.name]
+            log.info("probe %s (%s) recovered: %s", check.name, _target(check.url), detail)
+        elif not ok and before != detail:
+            self._failing[check.name] = detail
+            log.warning("probe %s (%s) failed: %s", check.name, _target(check.url), detail)
 
     async def _loop(self, check: Check) -> None:
         assert check.interval is not None  # guaranteed by run()'s guard

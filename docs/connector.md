@@ -18,6 +18,8 @@ docker run -d --restart unless-stopped --no-healthcheck -v thump-connector:/var/
 
 `--allow` (repeatable, or `THUMP_CONNECTOR_ALLOW=10.0.0.0/8,payments.internal`) limits what this connector will ever probe, whatever Cloud asks for. Use it: it means even a compromised Cloud account cannot point your connector at other internal hosts. Other settings: `THUMP_CLOUD_URL`, `THUMP_IDENTITY`, `THUMP_BOOTSTRAP_TOKEN`, `THUMP_LOG_LEVEL`.
 
+The log gets a line when a probe starts failing, fails for a different reason, or recovers, with the check id, the host and the reason.
+
 Revoking the connector in Cloud stops it on its next request.
 
 ## Protocol (v1)
@@ -91,12 +93,12 @@ That is everything Cloud can ever tell a connector. A new config replaces the ru
 `POST /v1/connector/observations` (signed, write). At most 256 KiB and 1,000 items.
 
 ```json
-{"observations": [{"check_id": "chk_…", "ok": false, "at": "2026-12-12T09:00:05+00:00", "detail": "HTTP 503"}]}
+{"observations": [{"check_id": "chk_…", "ok": false, "at": "2026-12-12T09:00:05+00:00", "detail": "HTTP 503, expected 200"}]}
 ```
 
 - `200 {"seq": N, "accepted": a, "dropped": d}`. Items for checks not assigned to this connector, unknown ids, malformed items, and items stamped more than 300 s in the future are dropped. Dropped items are not retried.
 - `400` the batch itself is malformed. The sequence is spent; do not resend.
-- `detail` is truncated to 512 characters.
+- `detail` says in plain words why a probe failed, for people to read: `HTTP 503, expected 200`, `Connection refused`, `Timed out: no response within 5s`, `DNS lookup failed: …`, `TLS certificate rejected: …`. It is optional, has no fixed set of values, and is truncated to 512 characters.
 - Send in the order observed. Cloud applies state only from an observation at least as new as the last one applied (same rule as thump's SQLite and Redis stores), so late delivery never flips a check backwards; it is still recorded as an event.
 
 ### Buffering

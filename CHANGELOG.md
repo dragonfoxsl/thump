@@ -13,6 +13,15 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   outbound HTTPS. Ed25519 keys generated on the host, replay protection,
   bounded buffering through outages, and a local `--allow` host/CIDR
   allowlist. See `docs/connector.md`. Adds `cryptography` as a dependency.
+- **Readable probe failures.** A failed probe's event detail now names the
+  cause: connection refused, timeout, DNS, TLS, or `HTTP 500, expected 200`.
+  The server and the connector log a line when a probe starts failing, fails
+  for a different reason, or recovers.
+
+### Fixed
+
+- A probe whose URL cannot be parsed now counts as a failure instead of only
+  logging an exception on every tick.
 
 ## [0.1.0] - 2026-07-23
 
