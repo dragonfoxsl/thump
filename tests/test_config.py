@@ -358,3 +358,16 @@ def test_interval_based_heartbeats_still_have_no_schedule():
     check = cfg.checks[0]
     assert check.schedule is None
     assert check.interval == timedelta(hours=24)
+
+
+def test_probe_urls_other_than_http():
+    text = """
+server: {secret: ${THUMP_SECRET}}
+checks:
+  - {name: db, type: probe, url: 'postgres://db.internal', interval: 1m%s}
+"""
+    assert parse_config(text % "", ENV).by_name["db"].url == "postgres://db.internal"
+    with pytest.raises(ConfigError, match="expect_status is only valid for http"):
+        parse_config(text % ", expect_status: 200", ENV)
+    with pytest.raises(ConfigError, match="must not contain a username or password"):
+        parse_config((text % "").replace("db.internal", "me:pw@db.internal"), ENV)

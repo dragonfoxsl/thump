@@ -17,9 +17,20 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cause: connection refused, timeout, DNS, TLS, or `HTTP 500, expected 200`.
   The server and the connector log a line when a probe starts failing, fails
   for a different reason, or recovers.
+- **More probe types**, chosen by the URL: `tcp://`, `dns://`, `tls://`
+  (certificate expiry), `postgres://` and `redis://`. None of them logs in, so
+  no credentials are needed. They work in self-hosted thump and in the
+  connector, and `--allow` covers all of them.
+
+### Changed
+
+- A check that a connector may not or cannot run (outside `--allow`, malformed,
+  or of an unknown type) is now reported as failed with the reason. It used to
+  be skipped, so Cloud kept waiting for a result.
 
 ### Fixed
 
+- A malformed URL from Cloud no longer stops a connector that uses `--allow`.
 - A probe whose URL cannot be parsed now counts as a failure instead of only
   logging an exception on every tick.
 

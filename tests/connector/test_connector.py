@@ -213,17 +213,44 @@ def test_allowlist() -> None:
     assert allow.permits("https://PAYMENTS.internal/health")
     assert not allow.permits("http://169.254.169.254/latest/meta-data")
     assert not allow.permits("http://other.internal/")
+    assert allow.permits("postgres://10.1.2.3") and allow.permits("dns://payments.internal")
+    assert not allow.permits("tcp://192.168.0.1:22")
     assert cli.Allowlist([]).permits("http://anything/")
 
 
-def test_to_config_refuses_checks_outside_the_allowlist(caplog: pytest.LogCaptureFixture) -> None:
-    bad_scheme = {**CHECK, "id": "chk_2", "url": "file:///etc/passwd"}
-    metadata = {**CHECK, "id": "chk_3", "url": "http://169.254.169.254/"}
-    with caplog.at_level(logging.ERROR):
-        config = cli.to_config([CHECK, bad_scheme, metadata], cli.Allowlist(["10.0.0.0/8"]))
-    assert [c.name for c in config.checks] == ["chk_1"]
-    assert "allowlist" in caplog.text
-    assert [c.name for c in cli.to_config([bad_scheme]).checks] == []
+async def test_checks_it_must_not_or_cannot_run_are_reported_as_failed(caplog: pytest.LogCaptureFixture) -> None:
+    link, _ = await connected(FakeCloud())
+    store = UpstreamStore(link)
+    urls = {
+        "http://10.0.0.5/health": "HTTP 200",
+        "http://169.254.169.254/": "Not probed: the host is not in this connector's --allow list",
+        "tcp://169.254.169.254:80": "Not probed: the host is not in this connector's --allow list",
+        "dns://other.internal": "Not probed: the host is not in this connector's --allow list",
+        "gopher://10.0.0.5": "Not probed: this connector does not support gopher:// checks. Upgrade it",
+        "tcp://10.0.0.5": "Not probed: tcp urls need a port, like tcp://10.0.0.5:5432",
+        "http://[bad": "Not probed: url is not valid: Invalid IPv6 URL",
+    }
+    config = cli.to_config([{**CHECK, "id": url, "url": url} for url in urls])
+    sched = cli.ConnectorScheduler(config, store, target([200]), cli.Allowlist(["10.0.0.0/8"]))
+    with caplog.at_level(logging.WARNING):
+        for check in config.checks:
+            await sched.probe_once(check)
+    assert {o["check_id"]: o["detail"] for o in store._buffer} == urls
+    assert [o["ok"] for o in store._buffer] == [True] + [False] * 6
+    assert "--allow list" in caplog.text
+
+
+async def test_other_schemes_are_probed_and_announced() -> None:
+    cloud = FakeCloud()
+    link, _ = await connected(cloud)
+    await link.pull_config()
+    assert {"http", "https", "tcp", "dns", "tls", "postgres", "redis"} <= set(cloud.probes.split(","))
+
+    async with await asyncio.start_server(lambda _r, w: w.close(), "127.0.0.1", 0) as server:
+        url = f"tcp://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        config = cli.to_config([{**CHECK, "url": url}])
+        sched = cli.ConnectorScheduler(config, UpstreamStore(link), target([]), cli.Allowlist(["127.0.0.1"]))
+        assert await sched.probe_once(config.checks[0])
 
 
 # The run loop and CLI ---------------------------------------------------------

@@ -46,6 +46,19 @@ curl      https://mon.example.com/status/backup  # 200 or 503, for your vendor
 | `heartbeat` | `schedule` (a cron expression) | the most recent occurrence whose `grace` expired went uncovered | `server.timezone` |
 | `probe` | — | `failure_threshold` consecutive probe failures | `url`, `interval` |
 
+A probe's `url` decides what it does:
+
+| `url` | Succeeds when |
+|---|---|
+| `http://…`, `https://…` | a GET answers `expect_status` (default `200`); redirects are not followed |
+| `tcp://host:port` | the port accepts a connection |
+| `dns://name` | the name resolves, using the resolver of the host thump runs on |
+| `tls://host[:443][?days=14]` | the certificate is trusted, matches the host and lasts at least `days` more |
+| `postgres://host[:5432]` | PostgreSQL is ready for logins; starting up or out of connections is a failure |
+| `redis://host[:6379]`, `rediss://…` | Redis or Valkey answers `PING`; still loading its data is a failure |
+
+None of these logs in, so there are no credentials to store: a server that asks for a password is up. For certificates from a private CA, set `SSL_CERT_FILE` to a bundle with your CA and the public ones.
+
 > A probe is never marked down because time passed — only because probes actually
 > failed. Time-based death is the heartbeat's job.
 
@@ -161,6 +174,11 @@ checks:
     type: probe
     url: http://payments.internal:8080/healthz
     interval: 60s
+
+  - name: orders-db
+    type: probe
+    url: postgres://orders-db.internal
+    interval: 60s
 ```
 
 Invalid config is fatal at boot. A monitor that starts half-configured and silently fails to watch something is worse than one that refuses to start: the first failure mode is invisible, the second is a `CrashLoopBackOff` noticed in thirty seconds.
@@ -263,6 +281,7 @@ State is written by two paths and read by a third. Nothing runs a background swe
 |---|---|
 | `api.py` | Ingests pings. Writes state, never decides up/down. |
 | `scheduler.py` | Probes endpoints on an interval. Also write-only. |
+| `probes.py` | The probes that are not HTTP, and the rules for probe URLs. |
 | `evaluator.py` | Decides `up`/`down`/`pending`/`paused` — **at read time**, as a pure function of `(check, state, now)`. No I/O, no clock reads. |
 | `store/` | `SqliteStore` and `RedisStore` behind one `Store` protocol, both passing the same conformance suite. |
 | `schedule.py` | The only module that imports `cronsim`, so the evaluator stays free of third-party cron logic. |

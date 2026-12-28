@@ -1,6 +1,6 @@
 # thump connector
 
-`thump connector` runs thump's own scheduler inside a private network and sends its probe results to **Thump Cloud** (hosted, in beta) over outbound HTTPS. It opens no port, accepts no commands, and only ever runs HTTP GET probes of the URLs its checks name. Self-hosted thump does not need it.
+`thump connector` runs thump's own scheduler inside a private network and sends its probe results to **Thump Cloud** (hosted, in beta) over outbound HTTPS. It opens no port, accepts no commands, and only ever runs the probes its checks name: an HTTP GET, or one of the [other probe types](../README.md#check-types) (TCP, DNS, TLS expiry, PostgreSQL, Redis). No probe logs in anywhere or sends a credential. Self-hosted thump does not need it.
 
 ## Run it
 
@@ -16,7 +16,7 @@ docker run -d --restart unless-stopped --no-healthcheck -v thump-connector:/var/
 
 `--no-healthcheck` because the image's health check targets the server's port, which a connector does not open.
 
-`--allow` (repeatable, or `THUMP_CONNECTOR_ALLOW=10.0.0.0/8,payments.internal`) limits what this connector will ever probe, whatever Cloud asks for. Use it: it means even a compromised Cloud account cannot point your connector at other internal hosts. Other settings: `THUMP_CLOUD_URL`, `THUMP_IDENTITY`, `THUMP_BOOTSTRAP_TOKEN`, `THUMP_LOG_LEVEL`.
+`--allow` (repeatable, or `THUMP_CONNECTOR_ALLOW=10.0.0.0/8,payments.internal`) limits what this connector will ever probe, whatever Cloud asks for. Use it: it means even a compromised Cloud account cannot point your connector at other internal hosts. It covers every probe type and matches the host as the check names it: `10.0.0.0/8` allows `tcp://10.0.0.5:22` on any port, but not `payments.internal`, which needs its own entry, also for `dns://`. A check outside the list is reported to Cloud as failed. Other settings: `THUMP_CLOUD_URL`, `THUMP_IDENTITY`, `THUMP_BOOTSTRAP_TOKEN`, `THUMP_LOG_LEVEL`.
 
 The log gets a line when a probe starts failing, fails for a different reason, or recovers, with the check id, the host and the reason.
 
@@ -86,6 +86,10 @@ Server checks, in order: headers present and numeric; timestamp within ±300 s (
              "timeout_seconds": 5, "expect_status": 200, "failure_threshold": 2}]}
 ```
 
+The scheme of `url` decides the kind of probe: `http`, `https`, `tcp`, `dns`, `tls`, `postgres`, `redis` or `rediss`. `expect_status` matters only for the first two.
+
+The request also carries `X-Thump-Probes`, the schemes this connector supports, comma-separated. It is not covered by the signature. Cloud uses it to refuse a check that the connector could not run; without the header it assumes `http,https`. A connector that still receives a scheme it does not know must report that check as failed.
+
 That is everything Cloud can ever tell a connector. A new config replaces the running schedule without restarting the process.
 
 ### Observations
@@ -98,7 +102,7 @@ That is everything Cloud can ever tell a connector. A new config replaces the ru
 
 - `200 {"seq": N, "accepted": a, "dropped": d}`. Items for checks not assigned to this connector, unknown ids, malformed items, and items stamped more than 300 s in the future are dropped. Dropped items are not retried.
 - `400` the batch itself is malformed. The sequence is spent; do not resend.
-- `detail` says in plain words why a probe failed, for people to read: `HTTP 503, expected 200`, `Connection refused`, `Timed out: no response within 5s`, `DNS lookup failed: …`, `TLS certificate rejected: …`. It is optional, has no fixed set of values, and is truncated to 512 characters.
+- `detail` says in plain words why a probe failed, for people to read: `HTTP 503, expected 200`, `Connection refused`, `Timed out: no response within 5s`, `DNS lookup failed: …`, `TLS certificate rejected: …`. A successful `dns` probe names the addresses found, and a `postgres` failure quotes the server's error message. Nothing else a service answers is sent. It is optional, has no fixed set of values, and is truncated to 512 characters.
 - Send in the order observed. Cloud applies state only from an observation at least as new as the last one applied (same rule as thump's SQLite and Redis stores), so late delivery never flips a check backwards; it is still recorded as an event.
 
 ### Buffering

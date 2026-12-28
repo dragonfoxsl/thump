@@ -8,12 +8,12 @@ from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
 from thump.models import Check, CheckType
+from thump.probes import HTTP_SCHEMES, url_error
 from thump.schedule import CronSchedule, ScheduleError
 from thump.tokens import derive_token
 
@@ -318,8 +318,10 @@ def parse_config(text: str, env: Mapping[str, str]) -> Config:
         if ctype is CheckType.PROBE:
             if url is None:
                 errors.append(f"{where}: probe checks require a url")
-            elif urlsplit(url).scheme not in {"http", "https"} or not urlsplit(url).netloc:
-                errors.append(f"{where}: url must be an absolute http or https URL")
+            elif (problem := url_error(url)) is not None:
+                errors.append(f"{where}: {problem}")
+            elif "expect_status" in raw and url.partition("://")[0].lower() not in HTTP_SCHEMES:
+                errors.append(f"{where}: expect_status is only valid for http and https urls")
         elif "url" in raw:
             errors.append(f"{where}: heartbeat checks must not have a url")
 

@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 from thump.connector import protocol
+from thump.probes import SCHEMES
 
 
 class Revoked(Exception):
@@ -103,7 +104,7 @@ class CloudLink:
     async def pull_config(self) -> tuple[bool, list[dict[str, Any]]]:
         """Return (changed, checks). Uses ETag so an unchanged config is a 304."""
         path = "/v1/connector/config"
-        headers = self._headers("GET", path, 0, b"")
+        headers = self._headers("GET", path, 0, b"") | {protocol.H_PROBES: ",".join(sorted(SCHEMES))}
         if self._etag:
             headers["If-None-Match"] = self._etag
         r = await self._client.get(path, headers=headers)
