@@ -35,6 +35,11 @@ class Rejected(Exception):
     """Cloud refused the request for a reason retrying will not fix."""
 
 
+class NotNow(httpx.HTTPError):
+    """Cloud answered, but its refusal says nothing about this connector's key:
+    a clock that is off, or a proxy's error page. Handled like an outage."""
+
+
 @dataclass(frozen=True, slots=True)
 class Identity:
     connector_id: str
@@ -44,9 +49,15 @@ class Identity:
         pem = self.key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode()
         data = json.dumps({"connector_id": self.connector_id, "private_key": pem})
         # Owner-only from the first byte: never write the key world-readable.
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # Then swapped in whole, so that a crash cannot leave half a key.
+        new = path.with_name(f"{path.name}.new")
+        new.unlink(missing_ok=True)
+        fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        new.replace(path)
 
     @classmethod
     def load(cls, path: Path) -> Identity:
@@ -64,6 +75,8 @@ async def enroll(client: httpx.AsyncClient, bootstrap_token: str, version: str =
         "/v1/connector/enroll",
         json={"token": bootstrap_token, "public_key": protocol.public_key_text(key), "version": version},
     )
+    if r.status_code == 429 or r.status_code >= 500:
+        r.raise_for_status()
     if r.status_code != 201:
         raise Rejected(f"enrollment refused: HTTP {r.status_code}")
     return Identity(r.json()["connector_id"], key)
@@ -96,10 +109,19 @@ class CloudLink:
 
     @staticmethod
     def _raise_for_auth(r: httpx.Response) -> None:
-        if r.status_code == 401:
-            if r.json().get("detail") == "revoked":
-                raise Revoked()
-            raise Rejected(f"unauthorized: {r.json().get('detail')}")
+        if r.status_code != 401:
+            return
+        try:
+            detail = r.json()["detail"]
+        except (ValueError, KeyError, TypeError):
+            detail = None
+        if detail == "revoked":
+            raise Revoked()
+        if detail == "unauthorized":
+            raise Rejected("Cloud does not know this connector's key")
+        if detail == "clock skew":
+            raise NotNow("this host's clock is more than 5 minutes off; correct it and the connector carries on")
+        raise NotNow("HTTP 401 that did not come from Thump Cloud")
 
     async def pull_config(self) -> tuple[bool, list[dict[str, Any]]]:
         """Return (changed, checks). Uses ETag so an unchanged config is a 304."""

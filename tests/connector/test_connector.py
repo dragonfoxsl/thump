@@ -11,7 +11,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from thump.connector import cli, protocol
-from thump.connector.link import CloudLink, Identity, Rejected, Revoked, enroll
+from thump.connector.link import CloudLink, Identity, NotNow, Rejected, Revoked, enroll
 from thump.connector.upstream import UpstreamStore
 from thump.models import Event
 from thump.scheduler import Scheduler
@@ -27,6 +27,9 @@ CHECK = {
     "expect_status": 200,
     "failure_threshold": 2,
 }
+
+
+CLOUD = ("--insecure-http", "--cloud", "http://cloud.test")
 
 
 def target(statuses: list[int]) -> httpx.AsyncClient:
@@ -109,7 +112,7 @@ async def test_send_rejects_malformed_and_unauthorized() -> None:
     with pytest.raises(Rejected):
         await link.send([], link.next_seq())
     skewed = CloudLink(link._client, link._id, clock=lambda: cloud.now - 1000)
-    with pytest.raises(Rejected, match="clock skew"):
+    with pytest.raises(NotNow, match="clock"):
         await skewed.send([], skewed.next_seq())
 
 
@@ -296,16 +299,23 @@ async def test_cli_up_enrolls_then_runs_and_re_enrolls_when_forgotten(
 
     monkeypatch.setattr(cli, "run", fake_run)
     identity = tmp_path / "id.json"
-    await cli.amain(["up", "--cloud", "http://cloud.test", "--identity", str(identity), "--token", "demo"])
+    await cli.amain(["up", *CLOUD, "--identity", str(identity), "--token", "demo"])
     assert len(runs) == 2 and identity.exists()
 
+    # A used token cannot replace the key, so the old key must survive the attempt.
+    before, cloud.tokens = identity.read_text(), set()
+    runs.clear()
+    with pytest.raises(Rejected):
+        await cli.amain(["up", *CLOUD, "--identity", str(identity), "--token", "used"])
+    assert identity.read_text() == before
+
     with pytest.raises(SystemExit):
-        await cli.amain(["run", "--cloud", "http://cloud.test", "--identity", str(tmp_path / "missing.json")])
+        await cli.amain(["run", *CLOUD, "--identity", str(tmp_path / "missing.json")])
     with pytest.raises(SystemExit):
-        await cli.amain(["enroll", "--cloud", "http://cloud.test", "--identity", str(tmp_path / "x.json")])
+        await cli.amain(["enroll", *CLOUD, "--identity", str(tmp_path / "x.json")])
 
     cloud.tokens.add("t2")
-    await cli.amain(["enroll", "--cloud", "http://cloud.test", "--identity", str(tmp_path / "e.json"), "--token", "t2"])
+    await cli.amain(["enroll", *CLOUD, "--identity", str(tmp_path / "e.json"), "--token", "t2"])
     assert (tmp_path / "e.json").exists()
 
 
@@ -324,3 +334,78 @@ async def test_enroll_retries_until_cloud_answers(monkeypatch: pytest.MonkeyPatc
     cloud.down = True
     with pytest.raises(SystemExit):
         await cli._enroll_with_retry(cloud.client(), "boot", attempts=1)
+
+
+async def test_a_wrong_clock_is_waited_out_and_loses_nothing() -> None:
+    cloud = FakeCloud(checks=[CHECK])
+    enrolled, identity = await connected(cloud)
+    off_by = 3600
+    link = CloudLink(enrolled._client, identity, clock=lambda: cloud.now + off_by)
+    store = UpstreamStore(link)
+    await store.record_success("chk_1", T0, Event(at=T0, kind="probe_ok"), 1)
+    with pytest.raises(NotNow, match="clock"):
+        await link.pull_config()
+    assert not await store.flush() and store.pending == 1
+    off_by = 0
+    assert (await link.pull_config())[0]
+    assert await store.flush() and len(cloud.received) == 1
+
+
+@pytest.mark.parametrize("body", ["<html>Sign in to the proxy</html>", "[]", '{"detail": "something else"}'])
+async def test_a_foreign_401_does_not_condemn_the_key(body: str) -> None:
+    _, identity = await connected(FakeCloud())
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(401, text=body)), base_url="http://cloud.test"
+    )
+    with pytest.raises(NotNow):
+        await CloudLink(client, identity).pull_config()
+
+
+@pytest.mark.parametrize(
+    ("address", "reserved"),
+    [
+        ("169.254.169.254", True),
+        ("fe80::1%eth0", True),
+        ("fd00:ec2::254", True),
+        ("::ffff:169.254.169.254", True),
+        ("64:ff9b::a9fe:a9fe", True),
+        ("::a9fe:a9fe", True),
+        ("10.0.0.5", False),
+        ("127.0.0.1", False),
+        ("::1", False),
+        ("fd12::5", False),
+    ],
+)
+def test_reserved_addresses(address: str, reserved: bool) -> None:
+    assert cli.is_reserved(address) is reserved
+
+
+async def test_metadata_addresses_need_an_explicit_allow() -> None:
+    link, _ = await connected(FakeCloud())
+
+    async def result(url: str, *allow: str) -> tuple[bool, str]:
+        config = cli.to_config([{**CHECK, "url": url}])
+        sched = cli.ConnectorScheduler(config, UpstreamStore(link), target([200]), cli.Allowlist(allow))
+        return await sched.observe(config.checks[0])
+
+    refused = (False, "Not probed: link-local and cloud metadata addresses need an explicit --allow")
+    assert await result("http://169.254.169.254/latest/meta-data") == refused
+    assert await result("http://2852039166/") == refused  # the same address as one number
+    assert await result("tcp://[fe80::1]:80") == refused
+    assert (await result("http://169.254.169.254/", "169.254.169.254"))[0]
+    assert (await result("http://127.0.0.1/"))[0]
+    assert "DNS lookup failed" in (await result("http://nowhere.invalid/"))[1]
+
+
+@pytest.mark.parametrize(
+    ("url", "insecure", "fine"),
+    [
+        ("https://cloud.test", False, True),
+        ("http://localhost:8080", False, True),
+        ("http://cloud.test", False, False),
+        ("http://cloud.test", True, True),
+        ("cloud.test", True, False),
+    ],
+)
+def test_cloud_must_be_https(url: str, insecure: bool, fine: bool) -> None:
+    assert (cli.cloud_url_error(url, insecure) is None) is fine

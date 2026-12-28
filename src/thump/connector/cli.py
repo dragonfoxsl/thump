@@ -10,8 +10,12 @@ the identity file does not exist yet, then runs.
 
 `--allow` (repeatable, or THUMP_CONNECTOR_ALLOW, comma-separated) limits which
 hosts this connector will ever probe, whatever Cloud asks for: a hostname, an
-IP, or a CIDR. Without it, every check Cloud sends is probed. A check outside it
-is reported as failed, so it cannot look healthy or wait for a result forever.
+IP, or a CIDR. Without it, every check Cloud sends is probed, except link-local
+and cloud metadata addresses. A check that is refused is reported as failed, so
+it cannot look healthy or wait for a result forever.
+
+`--cloud` must be https://. For a Cloud on this same machine http:// works too;
+anywhere else it needs `--insecure-http` (or THUMP_INSECURE_HTTP=1).
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ import contextlib
 import ipaddress
 import logging
 import os
+import socket
 from collections.abc import Sequence
 from datetime import timedelta
 from importlib.metadata import PackageNotFoundError
@@ -38,6 +43,7 @@ from thump.connector.link import CloudLink, Identity, Rejected, Revoked, enroll
 from thump.connector.upstream import UpstreamStore
 from thump.models import Check, CheckType
 from thump.probes import SCHEMES, url_error
+from thump.reasons import connection_reason
 from thump.scheduler import Scheduler
 
 log = logging.getLogger("thump.connector")
@@ -48,8 +54,34 @@ except PackageNotFoundError:  # pragma: no cover - only when running uninstalled
     VERSION = "unknown"
 
 
+# Addresses that hand out a machine's own credentials or settings. They are never
+# a service to monitor, so probing them takes an explicit --allow.
+RESERVED = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "169.254.0.0/16",  # link-local: AWS, Google Cloud, Azure and others
+        "fe80::/10",
+        "fd00:ec2::/32",  # AWS over IPv6
+        "100.100.100.200/32",  # Alibaba Cloud
+        "168.63.129.16/32",  # Azure
+    )
+)
+
+
+def is_reserved(address: str) -> bool:
+    ip = ipaddress.ip_address(address.partition("%")[0])
+    if isinstance(ip, ipaddress.IPv6Address):
+        # Forms that carry an IPv4 address: ::ffff:a.b.c.d, NAT64 and the old ::a.b.c.d.
+        ip = ip.ipv4_mapped or ip
+        if isinstance(ip, ipaddress.IPv6Address) and any(
+            ip in ipaddress.IPv6Network(n) for n in ("64:ff9b::/96", "::/96")
+        ):
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return any(ip in net for net in RESERVED)
+
+
 class Allowlist:
-    """Hosts this connector may probe. Empty means everything."""
+    """Hosts this connector may probe. Empty means everything but RESERVED."""
 
     def __init__(self, entries: Sequence[str]) -> None:
         self.hosts: set[str] = set()
@@ -97,7 +129,25 @@ class ConnectorScheduler(Scheduler):
             return False, f"Not probed: {problem}"
         if not self._allow.permits(url):
             return False, "Not probed: the host is not in this connector's --allow list"
+        if not self._allow and (refused := await self._reserved(check)) is not None:
+            return False, refused
         return await super().observe(check)
+
+    async def _reserved(self, check: Check) -> str | None:
+        """Why this host is off limits without an --allow list. Looks the name up,
+        because any name can point at a metadata address."""
+        host = urlsplit(check.url or "").hostname
+        limit = check.timeout.total_seconds() if check.timeout else 10.0
+        try:
+            async with asyncio.timeout(limit):
+                found = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        except TimeoutError:
+            return f"Timed out: no DNS answer within {limit:g}s"
+        except (OSError, ValueError) as e:
+            return connection_reason(e) or f"Could not look up the host: {e}"
+        if any(is_reserved(str(info[4][0])) for info in found):
+            return "Not probed: link-local and cloud metadata addresses need an explicit --allow"
+        return None
 
 
 def to_config(definitions: list[dict[str, Any]]) -> Config:
@@ -174,10 +224,21 @@ async def _enroll_with_retry(cloud: httpx.AsyncClient, token: str, attempts: int
     for attempt in range(attempts):
         try:
             return await enroll(cloud, token, version=VERSION)
-        except httpx.TransportError as e:
+        except httpx.HTTPError as e:
             log.info("Cloud not reachable yet (%s), retrying", e)
             await asyncio.sleep(min(2**attempt, 5))
     raise SystemExit("Cloud never became reachable")
+
+
+def cloud_url_error(url: str, insecure: bool) -> str | None:
+    """Results are signed but not encrypted by the connector itself, and the
+    enrollment token is a secret, so both need TLS on any real network."""
+    p = urlsplit(url)
+    if p.scheme == "https" or (p.scheme == "http" and (insecure or p.hostname in ("localhost", "127.0.0.1", "::1"))):
+        return None
+    if p.scheme == "http":
+        return "--cloud must be an https:// URL (--insecure-http allows http:// on a network you trust)"
+    return "--cloud must be an https:// URL"
 
 
 def probe_client() -> httpx.AsyncClient:
@@ -197,14 +258,18 @@ async def amain(argv: Sequence[str] | None = None) -> None:
     p.add_argument("--identity", type=Path, default=Path(os.environ.get("THUMP_IDENTITY", "identity.json")))
     p.add_argument("--token", default=os.environ.get("THUMP_BOOTSTRAP_TOKEN"))
     p.add_argument("--allow", action="append", default=[], help="host, IP or CIDR this connector may probe")
+    p.add_argument("--insecure-http", action="store_true", default=os.environ.get("THUMP_INSECURE_HTTP") == "1")
     args = p.parse_args(argv)
     if not args.cloud:
         p.error("--cloud or THUMP_CLOUD_URL is required")
+    if (problem := cloud_url_error(args.cloud, args.insecure_http)) is not None:
+        p.error(problem)
     allow = Allowlist([*args.allow, *os.environ.get("THUMP_CONNECTOR_ALLOW", "").split(",")])
 
     async with httpx.AsyncClient(base_url=args.cloud, timeout=10) as cloud, probe_client() as probes:
+        forgotten = False
         while True:
-            if args.command == "enroll" or not args.identity.exists():
+            if args.command == "enroll" or forgotten or not args.identity.exists():
                 if args.command == "run":
                     p.error(f"no identity at {args.identity}; enroll first")
                 if not args.token:
@@ -214,16 +279,18 @@ async def amain(argv: Sequence[str] | None = None) -> None:
                 log.info("enrolled as %s; identity saved to %s", identity.connector_id, args.identity)
                 if args.command == "enroll":
                     return
+                forgotten = False
             link = CloudLink(cloud, Identity.load(args.identity))
             try:
                 await run(link, UpstreamStore(link), probes, allow=allow)
                 return  # revoked
             except Rejected as e:
-                if args.command != "up":
+                if args.command != "up" or not args.token:
                     raise
                 # Only useful with a reusable demo token; real tokens are single use.
-                log.warning("Cloud no longer accepts this identity (%s); enrolling again", e)
-                args.identity.unlink()
+                # The old key stays in place until a new one is registered.
+                log.warning("%s; enrolling again", e)
+                forgotten = True
 
 
 def main() -> None:  # pragma: no cover - thin process entry point

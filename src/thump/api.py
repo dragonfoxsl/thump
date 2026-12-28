@@ -155,7 +155,7 @@ def build_app(config: Config, store: Store, clock: Clock = _utcnow) -> FastAPI:
             # Fail CLOSED: unconfigured means DISABLED, not open.
             raise HTTPException(status_code=404, detail="not found")
         expected = f"Bearer {config.server.admin_token}"
-        if authorization is None or not secrets.compare_digest(authorization, expected):
+        if authorization is None or not secrets.compare_digest(authorization.encode(), expected.encode()):
             raise HTTPException(status_code=401, detail="unauthorized")
 
     @app.get("/checks")
