@@ -11,7 +11,7 @@ Every request carries four headers:
   X-Thump-Signature   base64url Ed25519 signature over canonical_bytes()
 
 A config pull also carries X-Thump-Probes, the URL schemes this connector can
-probe, and X-Thump-Version, the build it runs. Neither is signed: Cloud uses the
+probe and the kinds of HTTP rules it follows, and X-Thump-Version, the build it runs. Neither is signed: Cloud uses the
 first only to refuse checks that the connector could not run, and the second
 only to show which connectors are due for an update.
 

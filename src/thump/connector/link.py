@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from cryptography.hazmat.primitives.serialization import (
 
 from thump.connector import protocol
 from thump.connector.version import build_version
+from thump.http_rules import RULES
 from thump.probes import SCHEMES
 
 
@@ -84,10 +86,18 @@ async def enroll(client: httpx.AsyncClient, bootstrap_token: str, version: str =
 
 
 class CloudLink:
-    def __init__(self, client: httpx.AsyncClient, identity: Identity, *, clock: Any = time.time) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        identity: Identity,
+        *,
+        clock: Any = time.time,
+        features: Iterable[str] = (RULES,),
+    ) -> None:
         self._client = client
         self._id = identity
         self._clock = clock
+        self._can = ",".join(sorted(SCHEMES.union(features)))
         # Start the sequence from the clock in microseconds so it keeps rising
         # across restarts without storing anything on disk.
         self._seq = int(clock() * 1_000_000)
@@ -128,7 +138,7 @@ class CloudLink:
         """Return (changed, checks). Uses ETag so an unchanged config is a 304."""
         path = "/v1/connector/config"
         headers = self._headers("GET", path, 0, b"") | {
-            protocol.H_PROBES: ",".join(sorted(SCHEMES)),
+            protocol.H_PROBES: self._can,
             protocol.H_VERSION: build_version(),
         }
         if self._etag:

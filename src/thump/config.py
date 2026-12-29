@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
+from thump.http_rules import HttpRules, parse_rules
 from thump.models import Check, CheckType
 from thump.probes import HTTP_SCHEMES, url_error
 from thump.schedule import CronSchedule, ScheduleError
@@ -218,6 +219,31 @@ def _bool(raw: Mapping[str, object], key: str, default: bool, errors: list[str],
     return value
 
 
+HTTP_KEYS = {
+    "expect_status", "max_response_time", "method", "headers", "body", "expect_headers", "expect_json", "json_rules",
+}
+
+
+def _http_rules(raw: Mapping[str, object], timeout: timedelta, errors: list[str], where: str) -> HttpRules:
+    given = {k: v for k, v in raw.items() if k in HTTP_KEYS}
+    status = given.get("expect_status")
+    if type(status) is int:
+        del given["expect_status"]  # one code: Check.expect_status
+    elif isinstance(status, list) and all(type(s) in (int, str) for s in status):
+        given["expect_status"] = ", ".join(map(str, status))
+    if given.pop("max_response_time", None) is not None:
+        limit = _duration(raw, "max_response_time", timeout, errors, where)
+        if limit > timeout:
+            errors.append(f"{where}: max_response_time must not be longer than timeout")
+            return HttpRules()
+        given["max_seconds"] = limit.total_seconds()
+    try:
+        return parse_rules(given)
+    except ValueError as e:
+        errors.append(f"{where}: {e}")
+        return HttpRules()
+
+
 def _valid_listen(listen: str) -> bool:
     host, separator, port_text = listen.rpartition(":")
     if not separator or not port_text.isascii() or not port_text.isdecimal():
@@ -289,8 +315,8 @@ def parse_config(text: str, env: Mapping[str, str]) -> Config:
     tokens: set[str] = set()
     allowed_check = {
         "name", "type", "interval", "schedule", "grace", "timeout", "history",
-        "failure_threshold", "token", "enabled", "url", "expect_status",
-    }
+        "failure_threshold", "token", "enabled", "url",
+    } | HTTP_KEYS
     for i, value in enumerate(raw_checks):
         item_where = f"checks[{i}]"
         raw = _mapping(value, item_where, errors)
@@ -320,8 +346,9 @@ def parse_config(text: str, env: Mapping[str, str]) -> Config:
                 errors.append(f"{where}: probe checks require a url")
             elif (problem := url_error(url)) is not None:
                 errors.append(f"{where}: {problem}")
-            elif "expect_status" in raw and url.partition("://")[0].lower() not in HTTP_SCHEMES:
-                errors.append(f"{where}: expect_status is only valid for http and https urls")
+            elif url.partition("://")[0].lower() not in HTTP_SCHEMES:
+                for key in sorted(HTTP_KEYS & raw.keys()):
+                    errors.append(f"{where}: {key} is only valid for http and https urls")
         elif "url" in raw:
             errors.append(f"{where}: heartbeat checks must not have a url")
 
@@ -353,13 +380,14 @@ def parse_config(text: str, env: Mapping[str, str]) -> Config:
         if token in tokens:
             errors.append(f"{where}: duplicate effective token")
         tokens.add(token)
+        timeout = _duration(raw, "timeout", def_timeout, errors, where)
         checks.append(
             Check(
                 name=name,
                 type=ctype,
                 interval=interval,
                 grace=_duration(raw, "grace", def_grace, errors, where, allow_zero=True),
-                timeout=_duration(raw, "timeout", def_timeout, errors, where),
+                timeout=timeout,
                 history=_int(raw, "history", def_history, errors, where, minimum=1),
                 failure_threshold=_int(
                     raw, "failure_threshold", def_threshold, errors, where, minimum=1
@@ -368,9 +396,11 @@ def parse_config(text: str, env: Mapping[str, str]) -> Config:
                 enabled=_bool(raw, "enabled", True, errors, where),
                 url=url,
                 expect_status=_int(
-                    raw, "expect_status", 200, errors, where, minimum=100, maximum=599
+                    raw if type(raw.get("expect_status")) is int else {},
+                    "expect_status", 200, errors, where, minimum=100, maximum=599,
                 ),
                 schedule=schedule,
+                http=_http_rules(raw, timeout, errors, where),
             )
         )
 

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 
+from thump.http_rules import HttpRules
 from thump.schedule import CronSchedule
 
 
@@ -35,6 +36,7 @@ class Check:
     url: str | None = None
     expect_status: int = 200
     schedule: CronSchedule | None = None
+    http: HttpRules = HttpRules()  # what else an http(s) probe sends and expects
 
 
 @dataclass(frozen=True, slots=True)
