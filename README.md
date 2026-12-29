@@ -85,9 +85,9 @@ Images are built by GitHub Actions and published to GHCR for `linux/amd64` and `
 
 | Tag | Points at |
 |---|---|
-| `latest` | newest commit on `main` |
-| `main` | same, by branch name |
-| `1.2.3`, `1.2` | a `v*` release tag |
+| `latest` | newest release |
+| `1.2.3`, `1.2` | one release, or the newest patch of it |
+| `main` | newest commit on `main`, not released yet |
 | `sha-<commit>` | one exact commit — use this if you want reproducible deploys |
 
 Every image is built from `uv.lock` and only published after the test suite passes on that commit. Published images are **cosign-signed** and carry an SBOM and build provenance. Verify before you run:
@@ -335,7 +335,16 @@ Multi-arch needs QEMU registered on the host, or the arm64 stage dies with `exec
 docker run --privileged --rm tonistiigi/binfmt --install arm64
 ```
 
-CI handles this with `docker/setup-qemu-action`. Images publish to GHCR on a `v*` tag; every other run builds both architectures without pushing, so an arch-specific break surfaces on the PR that causes it.
+CI handles this with `docker/setup-qemu-action`. Images publish to GHCR on a push to `main` and on a `v*` tag; every other run builds both architectures without pushing, so an arch-specific break surfaces on the PR that causes it.
+
+### Releasing
+
+What users run is a release, so a change reaches them only once it is tagged. Every change adds its line under `[Unreleased]` in `CHANGELOG.md`. To release:
+
+1. In a pull request, set the new version in `pyproject.toml`, run `uv lock`, and move the `[Unreleased]` lines under it with the date. Fixes raise the last number; anything that adds to or changes what users see raises the middle one while thump is at 0.x.
+2. Once it is merged and CI on `main` is green, publish a GitHub release for that commit with the tag `v<version>` and those lines as its notes. CI refuses a tag that does not match `pyproject.toml`, then publishes the signed image.
+
+Never move or reuse a tag: release the next version instead.
 
 ## Credits
 

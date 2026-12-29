@@ -36,6 +36,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
+      # A release that reports another version than its tag cannot be told apart
+      # from the one before it, so stop before anything is published.
+      - name: Tag matches the version
+        if: github.ref_type == 'tag'
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" pyproject.toml
+
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
@@ -124,11 +130,10 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=ref,event=branch
             type=sha,format=long
-            type=raw,value=latest,enable={{is_default_branch}}
 
       # Both arches build on every run, so an arch-specific break surfaces on
-      # the PR causing it. Pushes to main publish :main and :latest; version
-      # tags additionally publish semver. PRs, schedules, and manual runs build
+      # the PR causing it. Pushes to main publish :main; version tags publish
+      # semver and :latest. PRs, schedules, and manual runs build
       # without publishing.
       - name: Build and optionally push
         id: build
