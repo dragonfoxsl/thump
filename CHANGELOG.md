@@ -6,6 +6,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
 ### Added
 
 - **`thump connector`** (`python -m thump.connector`): runs thump's scheduler
@@ -35,6 +37,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A check that a connector may not or cannot run (outside `--allow`, malformed,
   or of an unknown type) is now reported as failed with the reason. It used to
   be skipped, so Cloud kept waiting for a result.
+
+- The `latest` image is now the newest release. It used to be the newest commit on
+  `main`, which has its own tag, `main`.
 
 ### Fixed
 

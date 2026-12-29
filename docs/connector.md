@@ -26,7 +26,7 @@ Revoking the connector in Cloud stops it on its next request.
 
 ## Update it
 
-Cloud shows which connectors run another build than the one it was tested with, and names that build. Nothing updates by itself: Cloud has no way to change what runs on your host. Stop the connector and start it again with the same options, and `--allow` above all, but the new build:
+Cloud shows which connectors run an older release than the one it was tested with, and names the build to use. Nothing updates by itself: Cloud has no way to change what runs on your host. Stop the connector and start it again with the same options, and `--allow` above all, but the new build:
 
 - **Docker:** `ghcr.io/dragonfoxsl/thump:sha-<commit>`
 - **uv:** `uvx --from 'git+https://github.com/dragonfoxsl/thump@<commit>' python -m thump.connector …`
