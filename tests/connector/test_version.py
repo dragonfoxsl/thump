@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
+from importlib.metadata import version as installed_version
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -40,3 +43,8 @@ async def test_every_config_pull_names_the_build() -> None:
     link = CloudLink(client, await enroll(client, "boot"), clock=lambda: cloud.now)
     await link.pull_config()
     assert cloud.version == version.build_version() != ""
+
+
+def test_the_docs_run_this_release() -> None:
+    docs = (Path(__file__).parents[2] / "docs" / "connector.md").read_text()
+    assert set(re.findall(r"ghcr\.io/dragonfoxsl/thump:(\d[\d.]*\d)", docs)) == {installed_version("thump")}

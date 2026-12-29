@@ -4,13 +4,15 @@
 
 ## Run it
 
+Use a [release](https://github.com/dragonfoxsl/thump/releases) by number, so that the connector changes only when you update it.
+
 ```sh
 # once: creates a key pair here and registers only the public key
-docker run --rm -v thump-connector:/var/lib/thump ghcr.io/dragonfoxsl/thump \
-  python -m thump.connector enroll --cloud https://<cloud> --token <bootstrap token> --identity /var/lib/thump/identity.json
+docker run --rm -v thump-connector:/var/lib/thump ghcr.io/dragonfoxsl/thump:0.2.1 \
+  python -m thump.connector enroll --cloud https://<cloud> --token=<bootstrap token> --identity /var/lib/thump/identity.json
 
 # then, for good
-docker run -d --restart unless-stopped --no-healthcheck -v thump-connector:/var/lib/thump ghcr.io/dragonfoxsl/thump \
+docker run -d --name thump-connector --restart unless-stopped --no-healthcheck -v thump-connector:/var/lib/thump ghcr.io/dragonfoxsl/thump:0.2.1 \
   python -m thump.connector run --cloud https://<cloud> --identity /var/lib/thump/identity.json --allow 10.0.0.0/8
 ```
 
@@ -26,12 +28,14 @@ Revoking the connector in Cloud stops it on its next request.
 
 ## Update it
 
-Cloud shows which connectors run an older release than the one it was tested with, and names the build to use. Nothing updates by itself: Cloud has no way to change what runs on your host. Stop the connector and start it again with the same options, and `--allow` above all, but the new build:
+Cloud shows which connectors run an older release than the one it was tested with, and names the release to use. Nothing updates by itself: Cloud has no way to change what runs on your host. Stop the connector and start it again with the same options, and `--allow` above all, but the new release:
 
-- **Docker:** `ghcr.io/dragonfoxsl/thump:sha-<commit>`
-- **uv:** `uvx --from 'git+https://github.com/dragonfoxsl/thump@<commit>' python -m thump.connector …`
+- **Docker:** `docker stop thump-connector`, then `docker rm thump-connector`, then the second `docker run` command above with the new number after `ghcr.io/dragonfoxsl/thump:`.
+- **uv:** the same command with the new release after `--from`, as `'git+https://github.com/dragonfoxsl/thump@<commit>'`. Cloud shows the commit.
 
-Keep the identity file. It is the connector's key, so it needs no new token and keeps its probes.
+Keep the identity file. It is the connector's key, so it needs no new token and keeps its probes. In Docker it is on the volume, which `docker rm` leaves alone.
+
+When it is stopped, the connector sends the results it still holds, for at most 5 seconds.
 
 ## Protocol (v1)
 
