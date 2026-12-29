@@ -24,6 +24,15 @@ If this host's clock is more than 5 minutes off, Cloud refuses its requests. The
 
 Revoking the connector in Cloud stops it on its next request.
 
+## Update it
+
+Cloud shows which connectors run another build than the one it was tested with, and names that build. Nothing updates by itself: Cloud has no way to change what runs on your host. Stop the connector and start it again with the same options, and `--allow` above all, but the new build:
+
+- **Docker:** `ghcr.io/dragonfoxsl/thump:sha-<commit>`
+- **uv:** `uvx --from 'git+https://github.com/dragonfoxsl/thump@<commit>' python -m thump.connector …`
+
+Keep the identity file. It is the connector's key, so it needs no new token and keeps its probes.
+
 ## Protocol (v1)
 
 This is the whole contract with Cloud, so you can audit or reimplement it. Code: `src/thump/connector/`.
@@ -93,6 +102,8 @@ On `401`, only `"unauthorized"` and `"revoked"` are final. Treat `"clock skew"`,
 The scheme of `url` decides the kind of probe: `http`, `https`, `tcp`, `dns`, `tls`, `postgres`, `redis` or `rediss`. `expect_status` matters only for the first two.
 
 The request also carries `X-Thump-Probes`, the schemes this connector supports, comma-separated. It is not covered by the signature. Cloud uses it to refuse a check that the connector could not run; without the header it assumes `http,https`. A connector that still receives a scheme it does not know must report that check as failed.
+
+`X-Thump-Version` names the build that is running, such as `0.2.0+e79731f87696`: the version, then the first 12 digits of the commit if it is known. It is not signed either, and Cloud only displays it.
 
 That is everything Cloud can ever tell a connector. A new config replaces the running schedule without restarting the process.
 

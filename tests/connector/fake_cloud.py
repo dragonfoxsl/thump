@@ -81,6 +81,7 @@ class FakeCloud:
 
         if request.url.path == "/v1/connector/config":
             self.probes = h.get(protocol.H_PROBES, "")
+            self.version = h.get(protocol.H_VERSION, "")
             etag = '"' + hashlib.sha256(json.dumps(self.checks).encode()).hexdigest()[:8] + '"'
             if h.get("if-none-match") == etag:
                 return httpx.Response(304)

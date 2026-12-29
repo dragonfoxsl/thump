@@ -60,4 +60,9 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2).status == 200 else 1)"]
 
+# Which commit this image was built from, for `thump connector` to report. Last,
+# because it changes on every commit.
+ARG THUMP_COMMIT=""
+ENV THUMP_COMMIT=$THUMP_COMMIT
+
 CMD ["python", "-m", "thump.main"]

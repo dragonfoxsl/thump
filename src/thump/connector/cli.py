@@ -29,8 +29,6 @@ import os
 import socket
 from collections.abc import Sequence
 from datetime import timedelta
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -41,17 +39,13 @@ import httpx
 from thump.config import Config, ServerConfig, StoreConfig
 from thump.connector.link import CloudLink, Identity, Rejected, Revoked, enroll
 from thump.connector.upstream import UpstreamStore
+from thump.connector.version import build_version
 from thump.models import Check, CheckType
 from thump.probes import SCHEMES, url_error
 from thump.reasons import connection_reason
 from thump.scheduler import Scheduler
 
 log = logging.getLogger("thump.connector")
-
-try:
-    VERSION = _pkg_version("thump")
-except PackageNotFoundError:  # pragma: no cover - only when running uninstalled
-    VERSION = "unknown"
 
 
 # Addresses that hand out a machine's own credentials or settings. They are never
@@ -223,7 +217,7 @@ async def _enroll_with_retry(cloud: httpx.AsyncClient, token: str, attempts: int
     # Cloud may still be starting; a refused token is final.
     for attempt in range(attempts):
         try:
-            return await enroll(cloud, token, version=VERSION)
+            return await enroll(cloud, token, version=build_version())
         except httpx.HTTPError as e:
             log.info("Cloud not reachable yet (%s), retrying", e)
             await asyncio.sleep(min(2**attempt, 5))
