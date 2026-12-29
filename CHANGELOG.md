@@ -6,6 +6,17 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-29
+
+### Fixed
+
+- The connector stops at once when told to, for example by `docker stop`, and
+  first sends the results it still holds. In a container it ignored the signal
+  until Docker killed it after 10 seconds.
+- `docs/connector.md` names a release in its commands, says to remove the old
+  container when updating, and passes the token as `--token=`, because a token
+  can start with a dash.
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

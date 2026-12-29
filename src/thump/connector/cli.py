@@ -26,8 +26,9 @@ import contextlib
 import ipaddress
 import logging
 import os
+import signal
 import socket
-from collections.abc import Sequence
+from collections.abc import Coroutine, Sequence
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,8 @@ from thump.reasons import connection_reason
 from thump.scheduler import Scheduler
 
 log = logging.getLogger("thump.connector")
+
+LAST_FLUSH = 5.0  # seconds; `docker stop` kills whatever still runs after 10
 
 
 # Addresses that hand out a machine's own credentials or settings. They are never
@@ -182,7 +185,9 @@ async def run(
     flush_interval: float = 5.0,
 ) -> None:
     """Pull config, run the scheduler, and restart only the scheduler when the
-    config changes. Returns when Cloud revokes the connector."""
+    config changes. Returns when Cloud revokes the connector. When cancelled, it
+    sends the results it still holds before it stops."""
+    stopping = False
     scheduler_task: asyncio.Task[None] | None = None
     flusher = asyncio.create_task(store.run_flusher(interval=flush_interval))
     try:
@@ -205,12 +210,21 @@ async def run(
             await asyncio.sleep(config_interval)
     except Revoked:
         log.error("connector revoked; exiting")
+    except asyncio.CancelledError:
+        stopping = True
+        raise
     finally:
         for task in (scheduler_task, flusher):
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Revoked):
                     await task
+        if stopping and store.pending and not store.revoked:
+            with contextlib.suppress(TimeoutError, Revoked):
+                async with asyncio.timeout(LAST_FLUSH):
+                    await store.flush()
+            if store.pending:
+                log.warning("stopping with %d results not sent", store.pending)
 
 
 async def _enroll_with_retry(cloud: httpx.AsyncClient, token: str, attempts: int = 30) -> Identity:
@@ -287,8 +301,31 @@ async def amain(argv: Sequence[str] | None = None) -> None:
                 forgotten = True
 
 
+async def until_stopped(work: Coroutine[Any, Any, None]) -> None:
+    """Run `work` until it ends or the process is told to stop. In a container the
+    connector is process 1, for which the kernel ignores a SIGTERM without a handler."""
+    task = asyncio.ensure_future(work)
+    stopped = False
+
+    def stop() -> None:
+        nonlocal stopped
+        stopped = True
+        task.cancel()
+
+    loop = asyncio.get_running_loop()
+    with contextlib.suppress(NotImplementedError):  # Windows
+        for s in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(s, stop)
+    try:
+        await task
+    except asyncio.CancelledError:
+        if not stopped:
+            raise
+        log.info("stopped")
+
+
 def main() -> None:  # pragma: no cover - thin process entry point
     logging.basicConfig(
         level=os.environ.get("THUMP_LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s %(message)s"
     )
-    asyncio.run(amain())
+    asyncio.run(until_stopped(amain()))

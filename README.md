@@ -341,7 +341,7 @@ CI handles this with `docker/setup-qemu-action`. Images publish to GHCR on a pus
 
 What users run is a release, so a change reaches them only once it is tagged. Every change adds its line under `[Unreleased]` in `CHANGELOG.md`. To release:
 
-1. In a pull request, set the new version in `pyproject.toml`, run `uv lock`, and move the `[Unreleased]` lines under it with the date. Fixes raise the last number; anything that adds to or changes what users see raises the middle one while thump is at 0.x.
+1. In a pull request, set the new version in `pyproject.toml` and in the commands of `docs/connector.md`, run `uv lock`, and move the `[Unreleased]` lines under it with the date. Fixes raise the last number; anything that adds to or changes what users see raises the middle one while thump is at 0.x.
 2. Once it is merged and CI on `main` is green, publish a GitHub release for that commit with the tag `v<version>` and those lines as its notes. CI refuses a tag that does not match `pyproject.toml`, then publishes the signed image.
 
 Never move or reuse a tag: release the next version instead.
