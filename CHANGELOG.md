@@ -21,6 +21,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (certificate expiry), `postgres://` and `redis://`. None of them logs in, so
   no credentials are needed. They work in self-hosted thump and in the
   connector, and `--allow` covers all of them.
+- The connector tells Cloud which build it runs, commit included, each time it
+  fetches its checks. Cloud can then show which connectors are due for an update.
 
 ### Changed
 
