@@ -16,9 +16,11 @@ docker run -d --restart unless-stopped --no-healthcheck -v thump-connector:/var/
 
 `--no-healthcheck` because the image's health check targets the server's port, which a connector does not open.
 
-`--allow` (repeatable, or `THUMP_CONNECTOR_ALLOW=10.0.0.0/8,payments.internal`) limits what this connector will ever probe, whatever Cloud asks for. Use it: it means even a compromised Cloud account cannot point your connector at other internal hosts. It covers every probe type and matches the host as the check names it: `10.0.0.0/8` allows `tcp://10.0.0.5:22` on any port, but not `payments.internal`, which needs its own entry, also for `dns://`. A check outside the list is reported to Cloud as failed. Other settings: `THUMP_CLOUD_URL`, `THUMP_IDENTITY`, `THUMP_BOOTSTRAP_TOKEN`, `THUMP_LOG_LEVEL`.
+`--allow` (repeatable, or `THUMP_CONNECTOR_ALLOW=10.0.0.0/8,payments.internal`) limits what this connector will ever probe, whatever Cloud asks for. Without it the connector probes whatever Cloud names, except link-local and cloud metadata addresses (such as `169.254.169.254`), which always need their own entry. Use it: it means even a compromised Cloud account cannot point your connector at other internal hosts. It covers every probe type and matches the host as the check names it: `10.0.0.0/8` allows `tcp://10.0.0.5:22` on any port, but not `payments.internal`, which needs its own entry, also for `dns://`. A check outside the list is reported to Cloud as failed. Other settings: `THUMP_CLOUD_URL`, `THUMP_IDENTITY`, `THUMP_BOOTSTRAP_TOKEN`, `THUMP_LOG_LEVEL`. `--cloud` must be `https://`; plain `http://` works only for a Cloud on the same machine, or with `--insecure-http` (`THUMP_INSECURE_HTTP=1`) on a network you trust.
 
 The log gets a line when a probe starts failing, fails for a different reason, or recovers, with the check id, the host and the reason.
+
+If this host's clock is more than 5 minutes off, Cloud refuses its requests. The connector says so in its log, keeps its key and its results, and carries on once the clock is right.
 
 Revoking the connector in Cloud stops it on its next request.
 
@@ -65,6 +67,8 @@ THUMP-CONNECTOR-V1
 ```
 
 Server checks, in order: headers present and numeric; timestamp within ±300 s (`401 "clock skew"`); connector exists and signature verifies (`401 "unauthorized"`); connector not revoked (`401 "revoked"`, only after the signature verifies); for writes, `seq` greater than the last accepted (`409 {"detail": {"error": "stale sequence", "last_seq": N}}`).
+
+On `401`, only `"unauthorized"` and `"revoked"` are final. Treat `"clock skew"`, and any 401 that is not this JSON, as an outage: keep the key and the results, and retry.
 
 ### Sequence numbers
 

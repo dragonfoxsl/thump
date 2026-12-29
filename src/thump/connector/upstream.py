@@ -125,7 +125,7 @@ class UpstreamStore:
                 continue
             except httpx.HTTPError as e:
                 self.stats.failed_flushes += 1
-                log.warning("Cloud unreachable, keeping %d observations: %s", len(self._buffer), e)
+                log.warning("Cloud did not take the results, keeping %d observations: %s", len(self._buffer), e)
                 return False
             self._done(batch)
             self.stats.sent += len(batch)

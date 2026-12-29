@@ -24,6 +24,12 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The connector waits out a wrong clock and an unreachable Cloud, keeping its key
+  and its results. `up` replaces its key only once a new one is registered.
+- Without `--allow`, the connector no longer probes link-local and cloud
+  metadata addresses.
+- The connector's `--cloud` must be `https://`, except on the same machine or
+  with `--insecure-http`.
 - A check that a connector may not or cannot run (outside `--allow`, malformed,
   or of an unknown type) is now reported as failed with the reason. It used to
   be skipped, so Cloud kept waiting for a result.
