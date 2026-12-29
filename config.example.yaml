@@ -39,7 +39,7 @@ checks:
     expect_status: 200          # or several: 200, 204, 300-399
     # More rules for HTTP probes, all optional (README, "HTTP rules"):
     # max_response_time: 2s
-    # headers: {Authorization: "Bearer ${PAYMENTS_TOKEN}"}
+    # headers: {X-Env: prod}     # a token fits here too, from an environment variable
     # expect_json: {"status": "ok"}
     # json_rules: ["queue.depth < 100"]
 

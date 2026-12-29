@@ -13,6 +13,7 @@ import pytest
 from thump.connector import cli
 from thump.connector.link import CloudLink, enroll
 from thump.connector.upstream import UpstreamStore
+from thump.scheduler import Scheduler
 
 from .fake_cloud import FakeCloud
 
@@ -24,6 +25,12 @@ CHECK = {
     "expect_status": 200,
     "failure_threshold": 2,
 }
+
+
+@pytest.fixture(autouse=True)
+def _probe_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The first probe otherwise waits up to 5 seconds, as long as `until` does.
+    monkeypatch.setattr(Scheduler, "JITTER_CAP", 0.0)
 
 
 async def until(true: Callable[[], object]) -> None:
