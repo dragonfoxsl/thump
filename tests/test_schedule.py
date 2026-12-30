@@ -5,7 +5,7 @@ The DST cases assert exact instants on purpose. If a future cronsim upgrade
 changes any of them, this suite fails in CI rather than at 2am.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -105,25 +105,45 @@ def test_fall_back_repeated_hour_fires_once_at_the_first_instant():
     assert got == datetime(2025, 11, 2, 5, 0, tzinfo=UTC)
 
 
-def test_reverse_iteration_collapses_the_repeated_hour():
-    # ASYMMETRY, verified against cronsim 2.7 and pinned deliberately:
-    # forward iteration over `0 * * * *` emits BOTH 01:00 -04:00 and
-    # 01:00 -05:00 (a 25-hour day), but reverse iteration resolves both to
-    # the first. So during the repeated hour, prev_at_or_before returns the
-    # earlier instant.
-    #
-    # This is benign and fail-SAFE: the deadline resolves up to an hour
-    # early, making the check more lenient for one hour per year. It cannot
-    # produce a false DOWN — only a one-hour-later detection of a genuinely
-    # missed hourly ping. Not worth engineering around; pinned so that a
-    # cronsim upgrade which changes it is noticed here.
+def test_both_repeated_hours_count_for_an_hourly_job():
+    # A 25-hour day has 25 occurrences. cronsim's reverse iterator resolves both
+    # 01:00 to the first one, which once hid a missed ping for up to an hour.
     s = CronSchedule.parse("0 * * * *", NY)
-    assert s.prev_at_or_before(
-        datetime(2025, 11, 2, 5, 30, tzinfo=UTC)
-    ) == datetime(2025, 11, 2, 5, 0, tzinfo=UTC)
-    assert s.prev_at_or_before(
-        datetime(2025, 11, 2, 6, 30, tzinfo=UTC)
-    ) == datetime(2025, 11, 2, 5, 0, tzinfo=UTC)
+    for minute, hour in ((5, 5), (59, 5), (0, 6), (30, 6), (0, 7)):
+        at = datetime(2025, 11, 2, hour, minute, tzinfo=UTC)
+        assert s.prev_at_or_before(at) == at.replace(minute=0)
+
+
+def test_a_job_in_the_repeated_hour_is_found_during_the_second_one():
+    # 01:30 fired at 05:30 UTC. At 06:10 the clock says 01:10 again.
+    s = CronSchedule.parse("30 1 * * *", NY)
+    got = s.prev_at_or_before(datetime(2025, 11, 2, 6, 10, tzinfo=UTC))
+    assert got == datetime(2025, 11, 2, 5, 30, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("expr", ["*/20 * * * *", "*/20 1 * * *", "15 */2 * * *"])
+@pytest.mark.parametrize("zone", ["America/New_York", "Europe/London", "America/Havana", "Australia/Lord_Howe"])
+def test_prev_agrees_with_reading_the_clock_every_minute(zone, expr):
+    # The last second of the first hour used to name an occurrence yet to come.
+    s = CronSchedule.parse(expr, ZoneInfo(zone))
+    minutes, hours = expr.split()[:2]
+
+    def due(at):
+        local = at.astimezone(s.tz)
+        hour = {"*": True, "1": local.hour == 1, "*/2": local.hour % 2 == 0}[hours]
+        return hour and (local.minute % 20 == 0 if minutes == "*/20" else local.minute == 15)
+
+    for start in (datetime(2026, 3, 8), datetime(2026, 3, 29), datetime(2026, 4, 4),
+                  datetime(2026, 10, 3), datetime(2026, 10, 25), datetime(2026, 11, 1)):
+        last = None
+        at = start.replace(tzinfo=UTC) - timedelta(days=1)
+        for _ in range(2 * 24 * 60):
+            if due(at):
+                last = at
+            if last is not None and at >= start.replace(tzinfo=UTC):
+                assert s.prev_at_or_before(at) == last
+                assert s.prev_at_or_before(at + timedelta(seconds=59.5)) == last
+            at += timedelta(minutes=1)
 
 
 def test_prev_rejects_a_naive_datetime():

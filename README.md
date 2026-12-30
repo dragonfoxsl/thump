@@ -141,10 +141,10 @@ THUMP_SECRET=$(openssl rand -hex 32) docker compose up -d
 The thump Deployment uses `Recreate` so an upgrade never mixes binaries that write different persistent-state schemas. Expect a brief monitoring gap while the two application pods restart; Redis remains available throughout.
 
 ```bash
-REDIS_AUTH=*** rand -hex 32)"
+REDIS_AUTH="$(openssl rand -hex 32)"
 kubectl create secret generic thump-secret \
-  --from-literal=THUMP_SECRET=*** rand -hex 32)" \
-  --from-literal=REDIS_AUTH=*** \
+  --from-literal=THUMP_SECRET="$(openssl rand -hex 32)" \
+  --from-literal=REDIS_AUTH="$REDIS_AUTH" \
   --from-literal=THUMP_REDIS_DSN="redis://:${REDIS_AUTH}@thump-redis:6379/0"
 kubectl apply -f deploy/kubernetes.yaml
 ```

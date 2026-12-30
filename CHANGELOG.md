@@ -6,6 +6,16 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
+### Fixed
+
+- Heartbeats with a `schedule` in the hour that repeats when clocks go back. A
+  missed run could be noticed up to an hour late, and for one second in that hour
+  a healthy check could show as down. Time zones without clock changes were never
+  affected.
+- The README's Kubernetes commands for creating the secret were garbled and did not run.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added
