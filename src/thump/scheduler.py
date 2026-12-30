@@ -82,15 +82,18 @@ class Scheduler:
         timeout = check.timeout.total_seconds()
         if check.url.partition("://")[0].lower() not in HTTP_SCHEMES:
             return await probe(check.url, timeout)
+        rules = check.http
+        # httpx counts its timeout anew for each step and each piece of the answer,
+        # so a slow drip would never end. Who waits for all of it needs a deadline.
+        limit = rules.max_seconds or (timeout if rules.reads_answer else None)
         try:
-            async with self._client.stream("GET", check.url, timeout=timeout) as response:
-                ok = response.status_code == check.expect_status
-                detail = f"HTTP {response.status_code}"
-                if not ok:
-                    detail += f", expected {check.expect_status}"
+            async with asyncio.timeout(limit):
+                async with self._client.stream(url=check.url, timeout=timeout, **rules.request()) as response:
+                    return await rules.judge(response, check.expect_status)
+        except TimeoutError:
+            return False, f"Too slow: no full answer within {limit:g}s"
         except (httpx.HTTPError, httpx.InvalidURL) as e:
             return False, failure_reason(e, timeout)
-        return ok, detail
 
     async def probe_once(self, check: Check) -> bool:
         ok, detail = await self.observe(check)

@@ -6,6 +6,22 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
+### Added
+
+- **HTTP rules.** An HTTP probe can expect several status codes or ranges
+  (`200, 204, 300-399`), an answer within `max_response_time`, response headers,
+  and JSON: paste the values you expect (`expect_json`) or write rules such as
+  `queue.depth < 100` (`json_rules`). It can send `HEAD`, `OPTIONS` or `POST`,
+  headers and a body. See "HTTP rules" in the README. Existing checks behave as
+  before.
+- The connector follows the same rules from Cloud and announces that it does.
+  `POST` needs `--allow-post` on the connector's host.
+- **Logins for HTTP checks** on a connector: `--logins` names a file with headers
+  such as a bearer token, and the URLs they may go to. Cloud only knows the
+  login's name. See `docs/connector.md`.
+
 ## [0.2.1] - 2026-12-29
 
 ### Fixed

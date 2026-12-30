@@ -50,17 +50,45 @@ A probe's `url` decides what it does:
 
 | `url` | Succeeds when |
 |---|---|
-| `http://…`, `https://…` | a GET answers `expect_status` (default `200`); redirects are not followed |
+| `http://…`, `https://…` | the answer has the status `expect_status` (default `200`) and passes the [HTTP rules](#http-rules); redirects are not followed |
 | `tcp://host:port` | the port accepts a connection |
 | `dns://name` | the name resolves, using the resolver of the host thump runs on |
 | `tls://host[:443][?days=14]` | the certificate is trusted, matches the host and lasts at least `days` more |
 | `postgres://host[:5432]` | PostgreSQL is ready for logins; starting up or out of connections is a failure |
 | `redis://host[:6379]`, `rediss://…` | Redis or Valkey answers `PING`; still loading its data is a failure |
 
-None of these logs in, so there are no credentials to store: a server that asks for a password is up. For certificates from a private CA, set `SSL_CERT_FILE` to a bundle with your CA and the public ones.
+Only an HTTP probe can log in, with `headers` that you set. For all others a server that asks for a password is up, so they need no credentials. For certificates from a private CA, set `SSL_CERT_FILE` to a bundle with your CA and the public ones.
 
 > A probe is never marked down because time passed — only because probes actually
 > failed. Time-based death is the heartbeat's job.
+
+### HTTP rules
+
+An `http://` or `https://` probe can ask for more than a `200`. Every key is optional, and all rules must pass:
+
+```yaml
+  - name: billing-api
+    type: probe
+    url: https://billing.internal/health
+    interval: 60s
+    expect_status: 200, 204, 300-399   # one code, several, or ranges
+    max_response_time: 2s              # for the whole answer; at most `timeout`
+    method: POST                       # GET (default), HEAD, OPTIONS or POST
+    headers:
+      Authorization: Bearer ${BILLING_TOKEN}
+    body: '{"deep": true}'             # POST only
+    expect_headers:
+      - content-type contains json
+    expect_json: {"status": "ok", "errors": []}
+    json_rules:
+      - queue.depth < 100
+      - nodes[0].role = primary
+```
+
+- **`expect_json`** is the JSON you expect. Fields that you leave out are ignored. A list must have the same items in the same order, so `[]` means an empty list.
+- **`json_rules`** and **`expect_headers`** compare one value each: `=`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `exists` or `missing`. If the value is not there, only `missing` passes. In JSON, `3` is a number and `"3"` is text. Put a name with dots or spaces in quotes: `"disk.free" > 10`.
+- An answer over 1 MB fails a JSON rule. Without JSON rules the body is not read.
+- A failure names the rule that failed. It never quotes the answer or a header you send.
 
 ## Requirements
 

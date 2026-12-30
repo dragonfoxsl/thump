@@ -14,6 +14,11 @@ IP, or a CIDR. Without it, every check Cloud sends is probed, except link-local
 and cloud metadata addresses. A check that is refused is reported as failed, so
 it cannot look healthy or wait for a result forever.
 
+An HTTP check sends GET, HEAD or OPTIONS. `--allow-post` (or
+THUMP_CONNECTOR_ALLOW_POST=1) lets checks send POST too. That takes a decision on
+this host, because a POST can change things. `--logins FILE` (or
+THUMP_CONNECTOR_LOGINS) names the logins that checks may use: see logins.py.
+
 `--cloud` must be https://. For a Cloud on this same machine http:// works too;
 anywhere else it needs `--insecure-http` (or THUMP_INSECURE_HTTP=1).
 """
@@ -28,7 +33,8 @@ import logging
 import os
 import signal
 import socket
-from collections.abc import Coroutine, Sequence
+from collections.abc import Coroutine, Mapping, Sequence
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -39,8 +45,11 @@ import httpx
 
 from thump.config import Config, ServerConfig, StoreConfig
 from thump.connector.link import CloudLink, Identity, Rejected, Revoked, enroll
+from thump.connector.logins import Login, LoginError, load_logins
+from thump.connector.logins import apply as apply_login
 from thump.connector.upstream import UpstreamStore
 from thump.connector.version import build_version
+from thump.http_rules import LOGINS, POST, RULES, HttpRules, parse_rules
 from thump.models import Check, CheckType
 from thump.probes import SCHEMES, url_error
 from thump.reasons import connection_reason
@@ -113,9 +122,20 @@ class ConnectorScheduler(Scheduler):
     failed with the reason: staying silent would leave it "waiting" in Cloud,
     which answers 200."""
 
-    def __init__(self, config: Config, store: UpstreamStore, client: httpx.AsyncClient, allow: Allowlist) -> None:
+    def __init__(
+        self,
+        config: Config,
+        store: UpstreamStore,
+        client: httpx.AsyncClient,
+        allow: Allowlist,
+        *,
+        allow_post: bool = False,
+        logins: Mapping[str, Login] | None = None,
+    ) -> None:
         super().__init__(config, store, client)
         self._allow = allow
+        self._allow_post = allow_post
+        self._logins = logins or {}
 
     async def observe(self, check: Check) -> tuple[bool, str]:
         url = check.url or ""
@@ -128,6 +148,16 @@ class ConnectorScheduler(Scheduler):
             return False, "Not probed: the host is not in this connector's --allow list"
         if not self._allow and (refused := await self._reserved(check)) is not None:
             return False, refused
+        rules = check.http
+        if rules.problem is not None:
+            return False, f"Not probed: {rules.problem}"
+        if rules.method == "POST" and not self._allow_post:
+            return False, "Not probed: this connector does not send POST. Start it with --allow-post to let it"
+        if rules.login is not None:
+            try:
+                check = replace(check, http=apply_login(self._logins, url, rules))
+            except ValueError as e:
+                return False, f"Not probed: {e}"
         return await super().observe(check)
 
     async def _reserved(self, check: Check) -> str | None:
@@ -145,6 +175,14 @@ class ConnectorScheduler(Scheduler):
         if any(is_reserved(str(info[4][0])) for info in found):
             return "Not probed: link-local and cloud metadata addresses need an explicit --allow"
         return None
+
+
+def _rules(raw: object) -> HttpRules:
+    """What this version cannot follow must fail that check, and only that one."""
+    try:
+        return parse_rules(raw)
+    except ValueError as e:
+        return HttpRules(problem=f"{e}. This connector may be too old for this check")
 
 
 def to_config(definitions: list[dict[str, Any]]) -> Config:
@@ -166,6 +204,7 @@ def to_config(definitions: list[dict[str, Any]]) -> Config:
                 token="",
                 url=str(d["url"]),
                 expect_status=int(d["expect_status"]),
+                http=_rules(d.get("http") or {}),
             )
         )
     return Config(
@@ -181,6 +220,8 @@ async def run(
     probe_client: httpx.AsyncClient,
     *,
     allow: Allowlist | None = None,
+    allow_post: bool = False,
+    logins: Mapping[str, Login] | None = None,
     config_interval: float = 30.0,
     flush_interval: float = 5.0,
 ) -> None:
@@ -205,7 +246,9 @@ async def run(
                 config = to_config(definitions)
                 log.info("applying config with %d checks", len(config.checks))
                 scheduler_task = asyncio.create_task(
-                    ConnectorScheduler(config, store, probe_client, allow or Allowlist([])).run()
+                    ConnectorScheduler(
+                        config, store, probe_client, allow or Allowlist([]), allow_post=allow_post, logins=logins
+                    ).run()
                 )
             await asyncio.sleep(config_interval)
     except Revoked:
@@ -266,6 +309,13 @@ async def amain(argv: Sequence[str] | None = None) -> None:
     p.add_argument("--identity", type=Path, default=Path(os.environ.get("THUMP_IDENTITY", "identity.json")))
     p.add_argument("--token", default=os.environ.get("THUMP_BOOTSTRAP_TOKEN"))
     p.add_argument("--allow", action="append", default=[], help="host, IP or CIDR this connector may probe")
+    p.add_argument(
+        "--allow-post",
+        action="store_true",
+        default=os.environ.get("THUMP_CONNECTOR_ALLOW_POST") == "1",
+        help="let HTTP checks send POST",
+    )
+    p.add_argument("--logins", default=os.environ.get("THUMP_CONNECTOR_LOGINS"), help="file of logins for HTTP checks")
     p.add_argument("--insecure-http", action="store_true", default=os.environ.get("THUMP_INSECURE_HTTP") == "1")
     args = p.parse_args(argv)
     if not args.cloud:
@@ -273,6 +323,11 @@ async def amain(argv: Sequence[str] | None = None) -> None:
     if (problem := cloud_url_error(args.cloud, args.insecure_http)) is not None:
         p.error(problem)
     allow = Allowlist([*args.allow, *os.environ.get("THUMP_CONNECTOR_ALLOW", "").split(",")])
+    try:
+        logins = load_logins(Path(args.logins)) if args.logins and args.command != "enroll" else {}
+    except LoginError as e:
+        p.error(str(e))
+    features = {RULES} | ({POST} if args.allow_post else set()) | ({LOGINS} if logins else set())
 
     async with httpx.AsyncClient(base_url=args.cloud, timeout=10) as cloud, probe_client() as probes:
         forgotten = False
@@ -288,9 +343,9 @@ async def amain(argv: Sequence[str] | None = None) -> None:
                 if args.command == "enroll":
                     return
                 forgotten = False
-            link = CloudLink(cloud, Identity.load(args.identity))
+            link = CloudLink(cloud, Identity.load(args.identity), features=features)
             try:
-                await run(link, UpstreamStore(link), probes, allow=allow)
+                await run(link, UpstreamStore(link), probes, allow=allow, allow_post=args.allow_post, logins=logins)
                 return  # revoked
             except Rejected as e:
                 if args.command != "up" or not args.token:

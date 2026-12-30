@@ -36,10 +36,15 @@ checks:
     type: probe
     url: http://payments.internal:8080/healthz
     interval: 60s
-    expect_status: 200
+    expect_status: 200          # or several: 200, 204, 300-399
+    # More rules for HTTP probes, all optional (README, "HTTP rules"):
+    # max_response_time: 2s
+    # headers: {X-Env: prod}     # a token fits here too, from an environment variable
+    # expect_json: {"status": "ok"}
+    # json_rules: ["queue.depth < 100"]
 
   # Also: tcp://host:port, dns://name, postgres://host, redis://host.
-  # None of them logs in, so no credentials go here.
+  # None of these logs in, so no credentials go here.
   - name: internal-certificate
     type: probe
     url: tls://payments.internal?days=14   # fails 14 days before it expires
