@@ -47,6 +47,10 @@ class CronSchedule:
         this at `now - grace`, which lands exactly on an occurrence once per
         period, seeding naively would resolve the deadline a full period late.
         Seeding from dt + 1s gives at-or-before semantics.
+
+        In the hour that repeats when clocks go back, a reverse search loses
+        track of which of the two hours it is in and can stop short. Searching
+        forward from what it found picks up the occurrences it missed.
         """
         if dt.tzinfo is None:
             # astimezone() would silently reinterpret a naive datetime as
@@ -56,7 +60,10 @@ class CronSchedule:
             raise ValueError(
                 f"prev_at_or_before requires a timezone-aware datetime, got {dt!r}"
             )
-        seed = dt.astimezone(self.tz) + timedelta(seconds=1)
+        # Add in UTC: arithmetic on a local time forgets which of two repeated
+        # hours it is in, and can jump an hour ahead.
+        dt = dt.astimezone(UTC)
+        seed = (dt.replace(microsecond=0) + timedelta(seconds=1)).astimezone(self.tz)
         try:
             occurrence = next(CronSim(self.expr, seed, reverse=True))
         except (StopIteration, OverflowError):
@@ -65,4 +72,11 @@ class CronSchedule:
             # raises this rather than StopIteration. Unreachable for any real
             # timestamp, but it must not escape into the pure evaluator.
             return None
-        return occurrence.astimezone(UTC)
+        found = occurrence.astimezone(UTC)
+        for later in CronSim(self.expr, occurrence):
+            at = later.astimezone(UTC)
+            if at > dt:
+                break
+            # The first one can lie before `found`, which may be in the second hour.
+            found = max(found, at)
+        return found

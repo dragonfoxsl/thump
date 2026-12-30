@@ -8,11 +8,11 @@ Use a [release](https://github.com/dragonfoxsl/thump/releases) by number, so tha
 
 ```sh
 # once: creates a key pair here and registers only the public key
-docker run --rm -v thump-connector:/var/lib/thump ghcr.io/dragonfoxsl/thump:0.3.0 \
+docker run --rm -v thump-connector:/var/lib/thump ghcr.io/dragonfoxsl/thump:0.3.1 \
   python -m thump.connector enroll --cloud https://<cloud> --token=<bootstrap token> --identity /var/lib/thump/identity.json
 
 # then, for good
-docker run -d --name thump-connector --restart unless-stopped --no-healthcheck -v thump-connector:/var/lib/thump ghcr.io/dragonfoxsl/thump:0.3.0 \
+docker run -d --name thump-connector --restart unless-stopped --no-healthcheck -v thump-connector:/var/lib/thump ghcr.io/dragonfoxsl/thump:0.3.1 \
   python -m thump.connector run --cloud https://<cloud> --identity /var/lib/thump/identity.json --allow 10.0.0.0/8
 ```
 
