@@ -6,6 +6,10 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The README's Kubernetes commands for creating the secret were garbled and did not run.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added
